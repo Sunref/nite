@@ -1,0 +1,7 @@
+# Artefatos de compilação
+build/*
+!build/.gitkeep
+debug/
+*.o
+*.d
+stage/
