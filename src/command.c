@@ -84,8 +84,17 @@ EditorBuffer* load_file(const char *filepath) { // Função auxiliar para carreg
 
         // Expandir capacidade se necessário
         if (buffer->num_lines >= buffer->capacity) {
-            buffer->capacity *= 2;
-            buffer->lines = realloc(buffer->lines, buffer->capacity * sizeof(char*));
+            int new_cap = buffer->capacity * 2;
+            // Usa ponteiro temporário para não perder buffer->lines caso realloc falhe
+            char **tmp = realloc(buffer->lines, (size_t)new_cap * sizeof(char *));
+            if (!tmp) {
+                // Falha de alocação: libera o buffer já construído e encerra a leitura
+                fclose(file);
+                free_editor_buffer(buffer);
+                return NULL;
+            }
+            buffer->lines = tmp;
+            buffer->capacity = new_cap;
         }
 
         buffer->lines[buffer->num_lines] = strdup(line_buf); // Copia a linha para o buffer
@@ -109,9 +118,12 @@ EditorBuffer* load_file(const char *filepath) { // Função auxiliar para carreg
 
 }
 
-int process_command(const char *cmd, char *status_msg, size_t msg_size, WINDOW *win, int row, int col) { // Processa o comando digitado pelo usuário
+int process_command(const char *cmd, char *status_msg, size_t msg_size, WINDOW *win) { // Processa o comando digitado pelo usuário
 
     if (strcmp(cmd, CMD_HELP) == 0) {
+        int row, col;
+        getmaxyx(win, row, col);
+        (void)col;
         // Texto inicia na linha `row - 2`, coluna 0
         mvwprintw(win, row - 2, 0, "Available commands: ");
         // !o em azul
@@ -142,7 +154,7 @@ int process_command(const char *cmd, char *status_msg, size_t msg_size, WINDOW *
             return 0;
         }
 
-        read_only(help_buffer, win, row, col); // Exibe o conteúdo do arquivo de ajuda em modo somente leitura
+        read_only(help_buffer, win); // Exibe o conteúdo do arquivo de ajuda em modo somente leitura
         clear(); // Limpa a tela antes de exibir o conteúdo do arquivo
         refresh(); // Atualiza a tela para mostrar o conteúdo do arquivo
         free_editor_buffer(help_buffer); // Libera a memória alocada para o buffer de ajuda
@@ -161,6 +173,10 @@ int process_command(const char *cmd, char *status_msg, size_t msg_size, WINDOW *
 
         // Dialog para navegar e selecionar arquivo
         Dialog *file_dialog = create_dialog(20, 70, "Open File - Browse and Select");
+        if (!file_dialog) {
+            snprintf(status_msg, msg_size, "Could not open file browser.");
+            return 0;
+        }
         final_path = file_browser_dialog(file_dialog, ".");
         destroy_dialog(file_dialog);
 
@@ -172,37 +188,46 @@ int process_command(const char *cmd, char *status_msg, size_t msg_size, WINDOW *
         // Validar extensão do arquivo
         char *processed_filename = process_filename(final_path);
         if (!processed_filename) {
-            Dialog *error_dialog = create_dialog(8, 60, "Error"); // Cria um diálogo de erro
-            mvwprintw(error_dialog->win, 3, 2, "Unsupported file type!"); // Informa que o tipo de arquivo não é suportado
-            wrefresh(error_dialog->win); // Atualiza a tela com a mensagem de erro
-            destroy_dialog(error_dialog); // Destroi o diálogo de erro
-            snprintf(status_msg, msg_size, "Invalid file type."); // Informa que o tipo de arquivo é inválido
-            free(final_path); // Libera a memória alocada para o caminho do arquivo
+            Dialog *error_dialog = create_dialog(8, 60, "Error");
+            if (error_dialog) {
+                mvwprintw(error_dialog->win, 3, 2, "Unsupported file type!");
+                wrefresh(error_dialog->win);
+                dialog_wait_key(error_dialog);
+                destroy_dialog(error_dialog);
+            }
+            snprintf(status_msg, msg_size, "Invalid file type.");
+            free(final_path);
             return 0;
         }
-        free(processed_filename); // Libera a memória alocada para o nome do arquivo processado
+        free(processed_filename);
 
         // Tentar carregar o arquivo
         EditorBuffer *buffer = load_file(final_path);
 
-        if (!buffer) { // Mesmo processo de erro da extensão de arquivo inválida
+        if (!buffer) {
             Dialog *error_dialog = create_dialog(8, 60, "Error");
-            mvwprintw(error_dialog->win, 3, 2, "Could not load file: %s", final_path);
-            wrefresh(error_dialog->win);
-            destroy_dialog(error_dialog);
+            if (error_dialog) {
+                mvwprintw(error_dialog->win, 3, 2, "Could not load file: %s", final_path);
+                wrefresh(error_dialog->win);
+                dialog_wait_key(error_dialog);
+                destroy_dialog(error_dialog);
+            }
             snprintf(status_msg, msg_size, "Error loading file!");
             free(final_path);
             return 0;
         }
 
-        Dialog *mode_dlg = create_dialog(8, 45, "Open File"); // Cria um diálogo para perguntar se o arquivo deve ser aberto em modo de edição ou somente leitura
-        bool edit = mode_dialog(mode_dlg, "Open in edit mode?"); // Padrão: modo edição
-        destroy_dialog(mode_dlg); // Libera a memória alocada para o diálogo
+        Dialog *mode_dlg = create_dialog(8, 45, "Open File");
+        bool edit = true;
+        if (mode_dlg) {
+            edit = mode_dialog(mode_dlg, "Open in edit mode?");
+            destroy_dialog(mode_dlg);
+        }
 
         if (edit) { // Se o usuário escolheu modo edição, entra no modo de edição
-            enter_editor_mode(buffer, win, row, col);
+            enter_editor_mode(buffer, win);
         } else { // Se o usuário escolheu modo somente leitura, entra no modo somente leitura
-            read_only(buffer, win, row, col);
+            read_only(buffer, win);
         }
 
         clear(); // Limpa a tela antes de exibir o próximo conteúdo
@@ -219,7 +244,7 @@ int process_command(const char *cmd, char *status_msg, size_t msg_size, WINDOW *
         EditorBuffer *buffer = create_new_file();
         // Define nome do arquivo somente na hora de salvar
         buffer->filename = NULL;
-        enter_editor_mode(buffer, win, row, col);
+        enter_editor_mode(buffer, win);
         clear();
         refresh();
         free_editor_buffer(buffer);

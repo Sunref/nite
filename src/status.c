@@ -6,64 +6,115 @@
  */
 
 #include "../include/config.h"
+#include "../include/status.h"
+#include "../include/utf8.h"
+#include "../include/term.h"
+#include "../include/menu.h"
 #include <ncurses.h>
 #include <string.h>
-#include <stddef.h> // Biblioteca para tipos size_t e outras funções relacionadas
+#include <stddef.h>
+#include <wctype.h>
+#include <wchar.h>
 
-void show_status(WINDOW *win, int row, int col, const char *msg) { // Escreve a mensagem de status na janela fornecida
+void show_status(WINDOW *win, const char *msg) {
 
-    // Proteção básica: se a janela for menor que 2 linhas, não escreve
-    if (row < 2 || !win) {
+    int row, col;
+    term_update_size(win, &row, &col);
+
+    if (row < 2 || !win)
         return;
-    }
 
-    // mvwprintw posiciona o cursor e escreve a string formatada na janela indicada.
-    mvwprintw(win, row - 2, 0, "%s", msg ? msg : "");
-
-    // wclrtoeol limpa o restante da linha (útil quando nova mensagem é menor que a anterior).
+    mvwprintw(win, row - 2, 0, "%.*s", col, msg ? msg : "");
     wclrtoeol(win);
-
-    // Força ncurses a atualizar a área afetada na tela.
     wrefresh(win);
-
 }
 
-void get_user_input(WINDOW *win, int row, int col, char *input, size_t input_size) { // Desenha o prompt no final da janela e lê a string digitada pelo usuário.
+static void draw_input_line(WINDOW *win, int row, int col, const char *input) {
+    int help_len = utf8_str_width(CMD_HELP);
+    int help_x = col - help_len;
+    if (help_x < 0) help_x = 0;
 
-    // Valida parâmetros básicos para evitar comportamento indefinido
-    if (!win || !input || input_size == 0 || row < 1) {
+    mvwhline(win, row - 1, 0, ' ', col);
+    mvwprintw(win, row - 1, 0, ">_ ");
+    mvwprintw(win, row - 1, 2, "%.*s", col > 3 ? col - 3 : 0, input ? input : "");
+
+    if (help_x > 2 + utf8_str_width(input ? input : ""))
+        mvwprintw(win, row - 1, help_x, CMD_HELP);
+
+    wmove(win, row - 1, 2 + utf8_str_width(input ? input : ""));
+}
+
+void get_user_input(WINDOW *win, char *input, size_t input_size) {
+
+    if (!win || !input || input_size == 0) {
         if (input && input_size > 0) input[0] = '\0';
         return;
     }
 
-    // Calcula posição segura para colocar a dica de ajuda à direita
-    size_t help_len = strlen(CMD_HELP);
-    int help_x = col - (int)help_len; // Posição X para começar a dica de ajuda
-    if (help_x < 0) help_x = 0; // evita coordenada negativa
-
-    // Desenha o prompt na última linha (row - 1) e limpa o resto da linha
-    mvwprintw(win, row - 1, 0, ">_ ");
-    wclrtoeol(win); // Limpa o resto da linha após o prompt
-
-    // Exibe a dica de ajuda no final da linha (pode sobrescrever se espaço insuficiente, ajustar)
-    mvwprintw(win, row - 1, help_x, CMD_HELP);
-
-    // Atualiza a janela para que o prompt e a dica apareçam antes da leitura
-    wrefresh(win);
-
-    // Habilita eco localmente para que o usuário veja o que digita
-    echo();
-
-    // Move o cursor para logo após o prompt (coluna 2) e lê a string protegida
-    wmove(win, row - 1, 2);
-
-    /*
-     * wgetnstr lê até input_size - 1 caracteres, garantindo terminação NULL.
-     * Em caso de erro a função retorna ERR;
-     */
-    wgetnstr(win, input, (int)input_size - 1);
-
-    // Desliga o eco de volta ao estado padrão do programa
+    input[0] = '\0';
+    int pos = 0;
     noecho();
+    curs_set(1);
 
+    while (1) {
+        int row, col;
+        term_update_size(win, &row, &col);
+        if (row < 1) {
+            input[0] = '\0';
+            curs_set(0);
+            return;
+        }
+
+        draw_input_line(win, row, col, input);
+        wrefresh(win);
+
+        wint_t wch;
+        int input_ret = wget_wch(win, &wch);
+        int ch = 0;
+        int got_printable = 0;
+        char utf8buf[8];
+        int utf8len = 0;
+
+        if (input_ret == KEY_CODE_YES) {
+            ch = (int)wch;
+        } else if (input_ret == OK) {
+            if (wch < 32 || wch == 127) {
+                ch = (int)wch;
+            } else if (iswprint((wint_t)wch)) {
+                utf8len = utf8_from_wchar((wchar_t)wch, utf8buf, sizeof(utf8buf));
+                got_printable = (utf8len > 0);
+                ch = -1;
+            } else {
+                ch = (int)wch;
+            }
+        } else {
+            continue;
+        }
+
+        if (term_is_resize(ch)) {
+            /* Redesenha a tela inicial, o status e o prompt com o texto digitado até agora */
+            draw_centered_screen(win);
+            continue;
+        }
+
+        if (ch == 10 || ch == KEY_ENTER || ch == '\r')
+            break;
+
+        if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) {
+            if (pos > 0) {
+                int del = utf8_prev_char_bytes(input, pos);
+                pos -= del;
+                input[pos] = '\0';
+            }
+            continue;
+        }
+
+        if (got_printable && pos + utf8len < (int)input_size - 1) {
+            memcpy(input + pos, utf8buf, (size_t)utf8len);
+            pos += utf8len;
+            input[pos] = '\0';
+        }
+    }
+
+    curs_set(0);
 }

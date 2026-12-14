@@ -4,7 +4,7 @@
 // Informações do editor
 #define TITLE "NITE"
 #define SUBTITLE "NANO-INSPIRED TEXT EDITOR"
-#define VERSION "ver. 1.3.5"
+#define VERSION "ver. 1.6.1"
 #define AUTHOR "by Fernanda M."
 
 // Cores
@@ -14,12 +14,12 @@
 #define COLOR_H COLOR_WHITE
 
 // Comandos iniciais
-#define CMD_OPEN  "!o"      // Open
-#define CMD_NEW   "!n"      // New
-#define CMD_EXIT  "!q"      // Quit
-#define CMD_HELP  "!help"   // Help
+#define CMD_OPEN  "!o"      // Abrir
+#define CMD_NEW   "!n"      // Novo
+#define CMD_EXIT  "!q"      // Sair
+#define CMD_HELP  "!help"   // Ajuda
 
 // Comandos de edição
-#define CMD_SAVE  "!s"      // Save
+#define CMD_SAVE  "!s"      // Salvar
 //#define CMD_EXIT  "!q" funciona aqui também
 #endif

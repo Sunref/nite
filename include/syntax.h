@@ -34,6 +34,7 @@ struct SyntaxContext {
     size_t num_lines;
     char *language_name;
     bool enabled;
+    void *dl_handle;  // handle do dlopen; fechado em syntax_destroy via dlclose
 };
 
 // Funções públicas

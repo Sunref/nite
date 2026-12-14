@@ -7,6 +7,7 @@
 #include "../include/editor.h"
 #include "../include/handle.h"
 #include "../include/syntax.h"
+#include "../include/utf8.h"
 #include <ncurses.h>
 #include <string.h>
 
@@ -30,21 +31,23 @@ void handle_backspace(EditorBuffer *buffer, Selection *sel) { // Função para l
         return;
     }
 
-    if (buffer->current_col > 0) { // Se o cursor estiver em uma posição maior que 0 na linha atual, remover o caractere anterior e mover os caracteres seguintes para a esquerda para preencher o espaço deixado pelo caractere removido.
+    if (buffer->current_col > 0) { // Remover o caractere UTF-8 anterior ao cursor.
         char *line = buffer->lines[buffer->current_line];
-        int line_len = strlen(line);
+        int line_len = (int)strlen(line);
+        int del_len = utf8_prev_char_bytes(line, buffer->current_col);
+        if (del_len <= 0) del_len = 1;
 
-        for (int i = buffer->current_col - 1; i < line_len; i++) { // Mover os caracteres seguintes para a esquerda, começando da posição do cursor menos um (buffer->current_col - 1) até o final da linha (line_len), para sobrescrever o caractere que está sendo removido e manter a integridade da string. Isso garante que o caractere anterior seja efetivamente removido da linha, e os caracteres seguintes sejam ajustados para preencher o espaço deixado pelo caractere removido.
-            line[i] = line[i + 1];
-        }
+        memmove(line + buffer->current_col - del_len,
+                line + buffer->current_col,
+                (size_t)(line_len - buffer->current_col + 1));
 
         // Atualizar syntax
         if (buffer->syntax) {
         	syntax_update(buffer->syntax, buffer->lines, buffer->num_lines);
         }
 
-        buffer->current_col--; // Mover o cursor para a esquerda após remover o caractere.
-        buffer->modified = 1; // Marcar o buffer como modificado para indicar que houve uma alteração no conteúdo do arquivo devido à remoção do caractere.
+        buffer->current_col -= del_len;
+        buffer->modified = 1;
 
     } else if (buffer->current_line > 0) { // Se o cursor estiver no início da linha (posição 0) e não for a primeira linha do buffer, juntar a linha atual com a linha anterior.
         // Juntar a linha atual com a linha anterior, movendo o conteúdo da linha atual para o final da linha anterior e removendo a linha atual do buffer. O conteúdo da linha atual é concatenado à linha anterior usando realloc para garantir que haja espaço suficiente para a nova string resultante da junção, e depois a linha atual é removida do buffer movendo as linhas seguintes para cima e decrementando o número de linhas do buffer.
@@ -94,10 +97,15 @@ void handle_delete(EditorBuffer *buffer, Selection *sel) {
     int line_len = (int)strlen(line);
 
     if (buffer->current_col < line_len) {
-        // Há um caractere à direita do cursor: removê-lo deslocando os seguintes para a esquerda
-        for (int i = buffer->current_col; i < line_len; i++) {
-            line[i] = line[i + 1]; // inclui o '\0' ao final
-        }
+        // Remover o caractere UTF-8 sob o cursor
+        int del_len = utf8_char_bytes(line + buffer->current_col);
+        if (del_len <= 0) del_len = 1;
+        if (buffer->current_col + del_len > line_len)
+            del_len = line_len - buffer->current_col;
+
+        memmove(line + buffer->current_col,
+                line + buffer->current_col + del_len,
+                (size_t)(line_len - buffer->current_col - del_len + 1));
 
         if (buffer->syntax)
             syntax_update(buffer->syntax, buffer->lines, buffer->num_lines);
@@ -454,7 +462,8 @@ static void handle_system_clipboard(char *dest, int max_len) { // Função para 
 
 EditorHistory* history_create(){
 
-	EditorHistory *h = calloc(1, sizeof(EditorHistory)); // Alocar memória para a estrutura de histórico do editor, inicializando todos os campos com zero usando calloc. Isso garante que as contagens de undo e redo.
+	EditorHistory *h = calloc(1, sizeof(EditorHistory)); // Alocar memória para a estrutura de histórico do editor, inicializando todos os campos com zero usando calloc. Isso garante que as contagens de undo e redo comecem zeradas.
+    if (!h) return NULL; // Falha de alocação: retorna NULL para que o chamador possa tratar o erro sem derreferenciar ponteiro nulo
     h->undo_top = -1; // Inicializar o topo da pilha de undo como -1 para indicar que a pilha está vazia.
     h->undo_count = 0; // Inicializar a contagem de undo como 0 para indicar que não há ações para desfazer.
     h->redo_top = -1; // Inicializar o topo da pilha de redo como -1 para indicar que a pilha está vazia.

@@ -29,11 +29,12 @@ typedef struct {
 EditorBuffer* create_new_file();
 int save_file(EditorBuffer *buffer, const char *filename);
 void free_editor_buffer(EditorBuffer *buffer);
-void enter_editor_mode(EditorBuffer *buffer, WINDOW *win, int row, int col);
-void read_only(EditorBuffer *buffer,  WINDOW *win, int row, int col);
+void enter_editor_mode(EditorBuffer *buffer, WINDOW *win);
+void read_only(EditorBuffer *buffer, WINDOW *win);
 
 // Funções auxiliares de edição
-void insert_character(EditorBuffer *buffer, char ch);
+/* Insere um caractere UTF-8 terminado em nulo (1–4 bytes) na posição do cursor. */
+void insert_character(EditorBuffer *buffer, const char *utf8);
 void insert_new_line(EditorBuffer *buffer);
 
 #endif

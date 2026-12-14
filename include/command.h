@@ -8,6 +8,6 @@
 
 EditorBuffer *load_file(const char *filepath);
 EditorBuffer *load_help_file(void);
-int process_command(const char *cmd, char *status_msg, size_t msg_size, WINDOW *win, int row, int col);
+int process_command(const char *cmd, char *status_msg, size_t msg_size, WINDOW *win);
 
 #endif

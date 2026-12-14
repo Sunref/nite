@@ -11,9 +11,15 @@ NAME := nite
 CC := cc
 # Caminho absoluto para help.txt no build (para !help funcionar de qualquer cwd)
 HELPFILE := $(shell realpath help.txt 2>/dev/null || true)
-CFLAGS := -std=gnu11 -Wall -Wextra -Iinclude -g -MMD -MP $(if $(HELPFILE),-DHELP_FILE=\"$(HELPFILE)\")
-DEPS   := $(OBJS:.o=.d)
-LDLIBS := -lncurses -lpanel -ltree-sitter -ldl
+NCURSESW_CFLAGS := $(shell pkg-config --cflags ncursesw 2>/dev/null)
+NCURSESW_LIBS   := $(shell pkg-config --libs ncursesw 2>/dev/null)
+ifeq ($(NCURSESW_LIBS),)
+  NCURSESW_CFLAGS := -D_DEFAULT_SOURCE -D_XOPEN_SOURCE=600
+  NCURSESW_LIBS   := -lncursesw
+endif
+CFLAGS := -std=gnu11 -Wall -Wextra -Iinclude -g -MMD -MP $(NCURSESW_CFLAGS) $(if $(HELPFILE),-DHELP_FILE=\"$(HELPFILE)\")
+DEPS    = $(OBJS:.o=.d)
+LDLIBS := $(NCURSESW_LIBS) -ltree-sitter -ldl
 
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin

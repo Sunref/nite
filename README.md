@@ -18,6 +18,7 @@ I chose nano as a reference because it represents the balance between simplicity
 ## Features
 - Simple and clean terminal interface.
 - Support for creating and editing text files.
+- Multibyte / UTF-8 text via **ncursesw** (wide-character ncurses).
 - Two operating modes: **Reading Mode** and **Editing Mode**.
 - Integrated command line for executing editor actions without leaving the interface.
 - Syntax highlighting powered by **Tree-sitter**.
@@ -28,11 +29,11 @@ I chose nano as a reference because it represents the balance between simplicity
 
 ## Building & Installing
 
-**Dependencies:** `ncurses`, `tree-sitter`
+**Dependencies:** `ncursesw` (wide-character ncurses), `tree-sitter`
 
 ```sh
 # Clone the repository
-git clone https://github.com/yourusername/nite.git
+git clone https://github.com/Sunref/nite.git
 cd nite
 
 # Build
@@ -50,6 +51,3 @@ After installing, just run:
 ```sh
 nite
 ```
-
-## *Note*
-This project was developed as the final requirement for my Computer Science degree.

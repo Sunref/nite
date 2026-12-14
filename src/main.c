@@ -9,65 +9,58 @@
 #include "../include/command.h"
 #include "../include/status.h"
 #include "../include/menu.h"
+#include "../include/term.h"
+#include <locale.h>
 #include <ncurses.h>
-#include <signal.h> // Biblioteca para tratamento de sinais
+#include <signal.h>
 #include <stdlib.h>
-#include <panel.h>
 
-void cleanup_ncurses() { // Função para limpar a tela ncurses ao sair
+void cleanup_ncurses(void) {
     endwin();
 }
 
-void handle_sigint(int sig) { // Função para tratar o sinal SIGINT
+void handle_sigint(int sig) {
+    (void)sig;
     endwin();
     exit(1);
 }
 
-int main() {
+int main(void) {
 
-    initscr(); // Inicializa a tela ncurses
-    raw(); // Desativa o buffer da linha (modo raw)
-    noecho();  // Não ecoa os caracteres digitados pelo usuário
-    keypad(stdscr, TRUE); // Habilita captura de teclas especiais (setas, F1, etc.)
-    start_color(); // Inicia o uso de cores no terminal
-    use_default_colors(); // Usa as cores padrão do terminal
+    setlocale(LC_ALL, "");
 
-    atexit(cleanup_ncurses); // Limpa a tela ncurses ao sair
-    signal(SIGINT, handle_sigint); // Trata o sinal SIGINT
+    initscr();
+    raw();
+    noecho();
+    keypad(stdscr, TRUE);
+    start_color();
+    use_default_colors();
 
-    // Define pares de cores para uso posterior
+    atexit(cleanup_ncurses);
+    signal(SIGINT, handle_sigint);
+
     init_pair(1, COLOR_BLUE, -1);
     init_pair(2, COLOR_YELLOW, -1);
     init_pair(3, COLOR_RED, -1);
     init_pair(4, COLOR_WHITE, -1);
 
-    // Variáveis para armazenar o tamanho da tela
-    int row;
-    int col;
-    getmaxyx(stdscr, row, col); // Armazenando tamanho da janela
+    char status_msg[128] = "";
 
-    char status_msg[128] = ""; // Buffer para mensagem de status
+    while (1) {
+        int row, col;
+        term_update_size(stdscr, &row, &col);
 
-    while (1) { // Loop principal
+        draw_centered_screen(stdscr);
+        show_status(stdscr, status_msg);
 
-        draw_centered_screen(stdscr); // Desenha a interface centralizada
-
-        // Mostra mensagem de status na linha acima do prompt
-        show_status(stdscr, row, col, status_msg);
-
-        // Prompt na última linha e lê input do usuário
         char input[128] = "";
-        get_user_input(stdscr, row, col, input, sizeof(input));
+        get_user_input(stdscr, input, sizeof(input));
 
-        // Toda lógica de comando é tratada em command.c
-        int cmd_result = process_command(input, status_msg, sizeof(status_msg), stdscr, row, col);
-        if (cmd_result == 1) { // Comando sair
+        int cmd_result = process_command(input, status_msg, sizeof(status_msg), stdscr);
+        if (cmd_result == 1)
             break;
-        }
-
     }
 
-    endwin(); // Finaliza a tela ncurses
-    return 0; // Finaliza programa
-
+    endwin();
+    return 0;
 }

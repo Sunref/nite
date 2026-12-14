@@ -57,7 +57,7 @@ const char* detect_language_from_extension(const char *filename) {
 }
 
 // Carregar linguagem dinamicamente
-static TSLanguage* load_language(const char *lang_name) {
+static TSLanguage* load_language(const char *lang_name, void **handle_out) {
     char so_path[512];
 
     // Tentar primeiro no diretório do executável (./grammars/)
@@ -122,6 +122,8 @@ static TSLanguage* load_language(const char *lang_name) {
     uint32_t version = ts_language_abi_version(language);
     log_debug("[DEBUG] Grammar ABI version: %u, Expected: %u\n", version, TREE_SITTER_LANGUAGE_VERSION);
 
+    // Repassa o handle para o chamador armazená-lo e fechá-lo via dlclose no momento certo
+    *handle_out = handle;
     return language;
 }
 
@@ -135,7 +137,8 @@ SyntaxContext* syntax_create(const char *filename) {
 
     log_debug( "[DEBUG] Detected language: %s\n", lang_name);
 
-    TSLanguage *language = load_language(lang_name);
+    void *dl_handle = NULL; // handle da biblioteca dinâmica; será armazenado no contexto e fechado em syntax_destroy
+    TSLanguage *language = load_language(lang_name, &dl_handle);
     if (!language) {
         log_debug( "[DEBUG] Failed to load language: %s\n", lang_name);
         return NULL;
@@ -167,6 +170,7 @@ SyntaxContext* syntax_create(const char *filename) {
     ctx->num_lines = 0;
     ctx->language_name = strdup(lang_name);
     ctx->enabled = true;
+    ctx->dl_handle = dl_handle; // armazena o handle para ser fechado em syntax_destroy
 
     return ctx;
 }
@@ -192,6 +196,11 @@ void syntax_destroy(SyntaxContext *ctx) {
 
     if (ctx->language_name) {
         free(ctx->language_name);
+    }
+
+    // Fecha o handle da biblioteca dinâmica após liberar parser e árvore que dependem dela
+    if (ctx->dl_handle) {
+        dlclose(ctx->dl_handle);
     }
 
     free(ctx);

@@ -1,54 +1,265 @@
 /*
  *
- * Rotinas responsáveis pela criação e gerenciamento de diálogos (janelas).
+ * Janelas de diálogo: criação, renderização, redimensionamento e destruição com
+ * gerenciamento seguro de recursos. As janelas são criadas uma vez e redimensionadas
+ * no lugar — nunca destruídas até destroy_dialog — para evitar vazamentos de memória
+ * e ponteiros WINDOW* inválidos.
  *
  */
 
 #include "../include/file_validation.h"
 #include "../include/dialog.h"
+#include "../include/utf8.h"
+#include "../include/term.h"
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
-#include <unistd.h> // Biblioteca para terminal e processos
-#include <dirent.h> // Biblioteca para manipulação de diretórios
+#include <unistd.h>
+#include <dirent.h>
+#include <wctype.h>
+#include <wchar.h>
 
-Dialog* create_dialog(int height, int width, const char *title) { // Cria uma estrutura Dialog, aloca uma nova janela centrada de tamanho (height x width) e desenha uma borda com título.
+/* ---- geometria e ciclo de vida ------------------------------------------ */
 
-    Dialog *dialog = malloc(sizeof(Dialog)); // Aloca memória para a estrutura Dialog
-    if (!dialog) return NULL; // Retorna NULL se não foi possível alocar memória
+static void dialog_draw_chrome(Dialog *dialog);
+static int dialog_getch(Dialog *dialog);
 
-    dialog->height = height; // Define a altura do diálogo
-    dialog->width = width; // Define a largura do diálogo
-    dialog->start_y = (LINES - height) / 2; // Define a posição vertical centralizada
-    dialog->start_x = (COLS - width) / 2; // Define a posição horizontal centralizada
+static void dialog_compute_geometry(const Dialog *dialog, int *h, int *w, int *y, int *x) {
+    int max_h = LINES > 0 ? LINES : 1;
+    int max_w = COLS > 0 ? COLS : 1;
 
-    // Cria a janela centrada e habilita captura de teclas especiais
-    dialog->win = newwin(height, width, dialog->start_y, dialog->start_x);
-    keypad(dialog->win, TRUE); // Habilita captura de teclas especiais
+    *h = dialog->preferred_height;
+    *w = dialog->preferred_width;
+    if (*h > max_h) *h = max_h;
+    if (*w > max_w) *w = max_w;
+    if (*h < 3) *h = max_h < 3 ? max_h : 3;
+    if (*w < 12) *w = max_w < 12 ? max_w : 12;
 
-    // Desenha borda e escreve o título na borda superior
-    box(dialog->win, 0, 0);
-    mvwprintw(dialog->win, 0, 2, " %s ", title); // Escreve o título no centro da borda superior
-
-    wrefresh(dialog->win); // Atualiza a tela com as alterações
-    return dialog; // Retorna o ponteiro para o diálogo criado
-
+    *y = (max_h - *h) / 2;
+    *x = (max_w - *w) / 2;
+    if (*y < 0) *y = 0;
+    if (*x < 0) *x = 0;
 }
 
-//Libera os recursos associados ao diálogo: deleta a janela e libera a struct.
-void destroy_dialog(Dialog *dialog) {
+/* Apaga o retângulo anterior do diálogo em stdscr (evita bordas fantasma). */
+static void dialog_erase_footprint(int y, int x, int h, int w) {
+    if (h <= 0 || w <= 0) return;
 
-    if (dialog) { // Verifica se o ponteiro não é NULL antes de liberar
-        delwin(dialog->win); // Deleta a janela associada ao diálogo
-        free(dialog); // Libera a memória alocada para a estrutura Dialog
+    for (int r = 0; r < h; r++) {
+        int sy = y + r;
+        if (sy < 0 || sy >= LINES) continue;
+        int sx = x;
+        int n = w;
+        if (sx < 0) {
+            n += sx;
+            sx = 0;
+        }
+        if (sx + n > COLS) n = COLS - sx;
+        if (n > 0)
+            mvhline(sy, sx, ' ', n);
+    }
+    wnoutrefresh(stdscr);
+}
+
+static void dialog_draw_chrome(Dialog *dialog) {
+    if (!dialog || !dialog->win) return;
+
+    werase(dialog->win);
+    box(dialog->win, 0, 0);
+    if (dialog->title[0] != '\0' && dialog->width > 6) {
+        int room = dialog->width - 4;
+        mvwprintw(dialog->win, 0, 2, " %.*s ",
+                  room > 2 ? room - 2 : room, dialog->title);
+    }
+}
+
+/* Limpa apenas as células internas da janela (mantém a borda intacta). */
+static void dialog_clear_interior(Dialog *dialog) {
+    if (!dialog || !dialog->win) return;
+    for (int i = 1; i < dialog->height - 1; i++)
+        mvwhline(dialog->win, i, 1, ' ', dialog->width > 2 ? dialog->width - 2 : 0);
+}
+
+/*
+ * Aplica a geometria limitada ao tamanho do terminal. Prefere wresize/mvwin
+ * na WINDOW existente. Nunca libera dialog->win exceto via destroy_dialog.
+ * Retorna 0 em sucesso, -1 em falha (dialog->win fica inalterado se possível).
+ */
+static int dialog_apply_geometry(Dialog *dialog) {
+    if (!dialog) return -1;
+
+    int h, w, y, x;
+    dialog_compute_geometry(dialog, &h, &w, &y, &x);
+
+    int changed = !dialog->win ||
+                  h != dialog->height || w != dialog->width ||
+                  y != dialog->start_y || x != dialog->start_x;
+
+    if (!changed) {
+        dialog_draw_chrome(dialog);
+        return 0;
     }
 
+    /* Apaga as células antigas da tela antes de mover ou encolher a janela. */
+    if (dialog->win)
+        dialog_erase_footprint(dialog->start_y, dialog->start_x,
+                               dialog->height, dialog->width);
+
+    if (!dialog->win) {
+        dialog->win = newwin(h, w, y, x);
+        if (!dialog->win) return -1;
+    } else {
+        if (wresize(dialog->win, h, w) == ERR) {
+            /* Mantém a janela antiga utilizável em vez de deixá-la órfã. */
+            return -1;
+        }
+        if (mvwin(dialog->win, y, x) == ERR) {
+            /* Tamanho já alterado; restaura a melhor posição possível. */
+            mvwin(dialog->win, dialog->start_y, dialog->start_x);
+            return -1;
+        }
+    }
+
+    dialog->height = h;
+    dialog->width = w;
+    dialog->start_y = y;
+    dialog->start_x = x;
+
+    keypad(dialog->win, TRUE);
+    meta(dialog->win, TRUE);
+    dialog_draw_chrome(dialog);
+    return 0;
 }
 
-// Exibe um diálogo que permite navegar entre diretórios E selecionar arquivos
-char* file_browser_dialog(Dialog *dialog, const char *start_path) {
+void dialog_relayout(Dialog *dialog) {
+    if (!dialog) return;
+    dialog_apply_geometry(dialog);
+}
+
+void dialog_handle_resize(Dialog *dialog) {
+    if (!dialog) return;
+
+    /*
+     * KEY_RESIZE: LINES/COLS já foram atualizados pelo ncurses.
+     * Sincroniza stdscr e redimensiona o diálogo no lugar (sem delwin/newwin).
+     */
+    term_handle_resize();
+    dialog_apply_geometry(dialog);
+    if (dialog->win)
+        wrefresh(dialog->win);
+}
+
+Dialog *create_dialog(int height, int width, const char *title) {
+    Dialog *dialog = calloc(1, sizeof(Dialog));
+    if (!dialog) return NULL;
+
+    dialog->preferred_height = height > 0 ? height : 8;
+    dialog->preferred_width = width > 0 ? width : 40;
+    dialog->title[0] = '\0';
+    if (title)
+        snprintf(dialog->title, sizeof(dialog->title), "%s", title);
+
+    if (dialog_apply_geometry(dialog) < 0 || !dialog->win) {
+        free(dialog);
+        return NULL;
+    }
+
+    wrefresh(dialog->win);
+    return dialog;
+}
+
+void destroy_dialog(Dialog *dialog) {
+    if (!dialog) return;
+
+    if (dialog->win) {
+        /* Apaga o retângulo do diálogo para que a tela pai possa redesenhar sem artefatos. */
+        dialog_erase_footprint(dialog->start_y, dialog->start_x,
+                               dialog->height, dialog->width);
+        delwin(dialog->win);
+        dialog->win = NULL;
+    }
+
+    free(dialog);
+}
+
+void dialog_wait_key(Dialog *dialog) {
+    if (!dialog || !dialog->win) return;
+    /* Aguarda até receber uma tecla real; eventos de redimensionamento
+     * atualizam o chrome via dialog_getch, mas não encerram o contrato
+     * de "aguardar tecla". */
+    int ch;
+    do {
+        ch = dialog_getch(dialog);
+    } while (ch == KEY_RESIZE && dialog->win);
+}
+
+/* Lê uma tecla do diálogo. Em KEY_RESIZE, a janela é reajustada
+ * imediatamente e KEY_RESIZE é retornado para que o chamador possa
+ * redesenhar o conteúdo antes de aguardar a próxima tecla real. */
+static int dialog_getch(Dialog *dialog) {
+    if (!dialog || !dialog->win) return ERR;
+    int ch = wgetch(dialog->win);
+    if (ch == ERR) return ERR;
+    if (term_is_resize(ch)) {
+        dialog_handle_resize(dialog);
+        if (!dialog->win) return ERR;
+        return KEY_RESIZE;  /* sinaliza ao chamador para redesenhar o conteúdo */
+    }
+    return ch;
+}
+
+/* Variante de dialog_getch para caracteres largos. Preenche *out_ch e os campos
+ * UTF-8 imprimíveis. Retorna KEY_CODE_YES com *out_ch para teclas especiais,
+ * OK com utf8buf preenchido para imprimíveis, ERR em falha.
+ * got_printable é 1 quando utf8buf contém um caractere válido. */
+static int dialog_get_wch(Dialog *dialog, int *out_ch, int *got_printable,
+                          char *utf8buf, size_t utf8buf_size, int *utf8len) {
+    *out_ch = 0;
+    *got_printable = 0;
+    *utf8len = 0;
+    if (!dialog || !dialog->win) return ERR;
+
+    for (;;) {
+        wint_t wch;
+        int ret = wget_wch(dialog->win, &wch);
+
+        if (ret == ERR) return ERR;
+
+        if (ret == KEY_CODE_YES) {
+            if (term_is_resize((int)wch)) {
+                dialog_handle_resize(dialog);
+                if (!dialog->win) return ERR;
+                *out_ch = KEY_RESIZE;  /* sinaliza ao chamador para redesenhar o conteúdo */
+                return KEY_CODE_YES;
+            }
+            *out_ch = (int)wch;
+            return KEY_CODE_YES;
+        }
+
+        /* ret == OK */
+        if (wch < 32 || wch == 127) {
+            *out_ch = (int)wch;
+            return OK;
+        }
+        if (iswprint((wint_t)wch)) {
+            *utf8len = utf8_from_wchar((wchar_t)wch, utf8buf, utf8buf_size);
+            *got_printable = (*utf8len > 0);
+            *out_ch = -1;
+            return OK;
+        }
+        *out_ch = (int)wch;
+        return OK;
+    }
+}
+
+/* ---- navegador de arquivos ----------------------------------------------- */
+
+char *file_browser_dialog(Dialog *dialog, const char *start_path) {
+    if (!dialog || !dialog->win) return NULL;
 
     char current_path[512];
-    snprintf(current_path, sizeof(current_path), "%s", start_path);
+    snprintf(current_path, sizeof(current_path), "%s",
+             start_path ? start_path : ".");
 
     char entries[50][256];
     int is_dir[50];
@@ -57,18 +268,17 @@ char* file_browser_dialog(Dialog *dialog, const char *start_path) {
     int scroll_offset = 0;
 
     while (1) {
-        // Arrays temporários para ordenar diretórios e arquivos separadamente
+        if (!dialog->win) return NULL;
+
         char dir_names[50][256];
         int num_dirs = 0;
         char file_names[50][256];
         int num_files = 0;
 
-        // Ler diretório atual, pulando TODOS os arquivos ocultos (. e ..)
         DIR *dir = opendir(current_path);
         if (dir) {
             struct dirent *entry;
             while ((entry = readdir(dir)) != NULL) {
-                // Pular tudo que começa com '.' (inclui '.' e '..')
                 if (entry->d_name[0] == '.') continue;
 
                 if (entry->d_type == DT_DIR && num_dirs < 49) {
@@ -84,7 +294,6 @@ char* file_browser_dialog(Dialog *dialog, const char *start_path) {
             closedir(dir);
         }
 
-        // Ordenar diretórios alfabeticamente
         for (int i = 0; i < num_dirs - 1; i++) {
             for (int j = i + 1; j < num_dirs; j++) {
                 if (strcmp(dir_names[i], dir_names[j]) > 0) {
@@ -96,7 +305,6 @@ char* file_browser_dialog(Dialog *dialog, const char *start_path) {
             }
         }
 
-        // Ordenar arquivos alfabeticamente
         for (int i = 0; i < num_files - 1; i++) {
             for (int j = i + 1; j < num_files; j++) {
                 if (strcmp(file_names[i], file_names[j]) > 0) {
@@ -108,7 +316,6 @@ char* file_browser_dialog(Dialog *dialog, const char *start_path) {
             }
         }
 
-        // Montar lista final: [..] primeiro, depois dirs ordenados, depois arquivos ordenados
         num_entries = 0;
 
         if (strlen(current_path) > 1) {
@@ -129,75 +336,80 @@ char* file_browser_dialog(Dialog *dialog, const char *start_path) {
             num_entries++;
         }
 
-        // Garantir que selected não ultrapasse os limites após recarregar
-        if (selected >= num_entries) selected = num_entries > 0 ? num_entries - 1 : 0;
+        if (selected >= num_entries)
+            selected = num_entries > 0 ? num_entries - 1 : 0;
         if (scroll_offset > selected) scroll_offset = selected;
 
-        // Limpar área interna
-        for (int i = 1; i < dialog->height - 1; i++) {
-            mvwhline(dialog->win, i, 1, ' ', dialog->width - 2);
-        }
+        dialog_draw_chrome(dialog);
+        dialog_clear_interior(dialog);
 
-        // Mostrar caminho atual
-        mvwprintw(dialog->win, 1, 2, "Current: %.*s", dialog->width - 12, current_path);
+        mvwprintw(dialog->win, 1, 2, "Current: %.*s",
+                  dialog->width - 12, current_path);
         mvwprintw(dialog->win, 3, 2, "Select file:");
 
-        // Mostrar lista de entradas com scroll correto
         int max_display = dialog->height - 8;
+        if (max_display < 1) max_display = 1;
+
         for (int i = 0; i < max_display && (scroll_offset + i) < num_entries; i++) {
             int index = scroll_offset + i;
 
             if (index == selected) wattron(dialog->win, A_REVERSE);
 
             if (is_dir[index]) {
-                mvwprintw(dialog->win, 5 + i, 2, " [%s] ", entries[index]);
+                mvwprintw(dialog->win, 5 + i, 2, " [%.*s] ",
+                          dialog->width - 8, entries[index]);
             } else {
-                mvwprintw(dialog->win, 5 + i, 2, "  %s  ", entries[index]);
+                mvwprintw(dialog->win, 5 + i, 2, "  %.*s  ",
+                          dialog->width - 8, entries[index]);
             }
 
             if (index == selected) wattroff(dialog->win, A_REVERSE);
         }
 
-        // Instruções
-        mvwprintw(dialog->win, dialog->height - 3, 2, "Arrows: Navigate  Enter: Open/Select");
-        mvwprintw(dialog->win, dialog->height - 2, 2, "ESC: Cancel");
+        mvwprintw(dialog->win, dialog->height - 3, 2, "%.*s",
+                  dialog->width - 4, "Arrows: Navigate  Enter: Open/Select");
+        mvwprintw(dialog->win, dialog->height - 2, 2, "%.*s",
+                  dialog->width - 4, "ESC: Cancel");
 
         wrefresh(dialog->win);
 
-        int ch = wgetch(dialog->win);
+        int ch = dialog_getch(dialog);
+        if (ch == ERR) return NULL;
 
         switch (ch) {
-            case 27: // ESC
+            case KEY_RESIZE:
+                continue;  /* redesenha com as novas dimensões */
+
+            case 27:
                 return NULL;
 
-            case 10: // Enter
-                if (num_entries > 0) {
-                    if (is_dir[selected]) {
-                        if (strcmp(entries[selected], "..") == 0) {
-                            // Voltar um nível
-                            char *last_slash = strrchr(current_path, '/');
-                            if (last_slash && last_slash != current_path) {
-                                *last_slash = '\0';
-                            }
-                        } else {
-                            // Entrar no diretório
-                            char new_path[512];
-                            snprintf(new_path, sizeof(new_path), "%s/%s", current_path, entries[selected]);
-                            strncpy(current_path, new_path, sizeof(current_path) - 1);
-                            current_path[sizeof(current_path) - 1] = '\0';
-                        }
-                        selected = 0;
-                        scroll_offset = 0;
+            case 10:
+            case KEY_ENTER:
+                if (num_entries <= 0) break;
+
+                if (is_dir[selected]) {
+                    if (strcmp(entries[selected], "..") == 0) {
+                        char *last_slash = strrchr(current_path, '/');
+                        if (last_slash && last_slash != current_path)
+                            *last_slash = '\0';
                     } else {
-                        // Selecionar arquivo e retornar caminho completo
-                        char full_path[512];
-                        snprintf(full_path, sizeof(full_path), "%s/%s", current_path, entries[selected]);
-                        return strdup(full_path);
+                        char new_path[512];
+                        snprintf(new_path, sizeof(new_path), "%s/%s",
+                                 current_path, entries[selected]);
+                        strncpy(current_path, new_path, sizeof(current_path) - 1);
+                        current_path[sizeof(current_path) - 1] = '\0';
                     }
+                    selected = 0;
+                    scroll_offset = 0;
+                } else {
+                    char full_path[512];
+                    snprintf(full_path, sizeof(full_path), "%s/%s",
+                             current_path, entries[selected]);
+                    return strdup(full_path);
                 }
                 break;
 
-            case 259: // KEY_UP
+            case KEY_UP:
                 if (selected > 0) {
                     selected--;
                     if (selected < scroll_offset)
@@ -205,283 +417,295 @@ char* file_browser_dialog(Dialog *dialog, const char *start_path) {
                 }
                 break;
 
-            case 258: // KEY_DOWN
+            case KEY_DOWN:
                 if (selected < num_entries - 1) {
                     selected++;
                     if (selected >= scroll_offset + max_display)
                         scroll_offset = selected - max_display + 1;
                 }
                 break;
+
+            default:
+                break;
         }
     }
-
 }
 
+/* ---- nome do arquivo ----------------------------------------------------- */
 
-char* filename_dialog(Dialog *dialog, const char *current_name) { // Mostra um diálogo simples para o usuário digitar um nome de arquivo. Faz limpeza da área interna, exibe prompt e lê input caractere a caractere.
+char *filename_dialog(Dialog *dialog, const char *current_name) {
+    if (!dialog || !dialog->win) return NULL;
 
-    static char filename[256]; // Buffer para armazenar o nome do arquivo
+    char filename[256];
+    int pos = 0;
 
-    // Limpa a área interna do diálogo (entre as bordas)
-    for (int i = 1; i < dialog->height - 1; i++) {
-        mvwhline(dialog->win, i, 1, ' ', dialog->width - 2); // Preenche a linha com espaços vazios
-    }
-
-    // Exibir prompt e valor atual (se houver)
-    mvwprintw(dialog->win, 2, 2, "Filename:");
-    mvwprintw(dialog->win, 4, 2, "%s", current_name ? current_name : ""); // Exibe o valor atual do nome do arquivo, se houver
-    mvwprintw(dialog->win, dialog->height - 3, 2, "Enter: Confirm  ESC: Cancel");
-
-    // Posicionar cursor no campo de entrada
-    wmove(dialog->win, 4, 2); //
-    wrefresh(dialog->win); // Atualiza a tela com o prompt e o valor atual (se houver)
-
-    // Prepara para capturar o input com eco local e cursor visível
-    echo();
+    noecho();
     curs_set(1);
 
-    int ch; // Armazena o caractere lido do teclado
-    int pos = current_name ? (int)strlen(current_name) : 0; // Posição do cursor no campo de entrada
-
     if (current_name) {
-        // Copia o nome atual para o buffer e posiciona o cursor no fim
         strncpy(filename, current_name, sizeof(filename) - 1);
         filename[sizeof(filename) - 1] = '\0';
-        wmove(dialog->win, 4, 2 + pos);
-    } else { // Se não há nome atual, limpa o buffer e posiciona o cursor no início
+        pos = (int)strlen(filename);
+    } else {
         filename[0] = '\0';
         pos = 0;
     }
 
-    // Loop de leitura caractere a caractere até Enter
-    while ((ch = wgetch(dialog->win)) != 10) { // 10 == Enter
-        if (ch == 27) { // ESC
-            // Cancela o diálogo e retorna NULL (sem alterar estado externo)
-            noecho(); // Desabilita eco de caracteres no terminal
-            curs_set(0); // Oculta o cursor no terminal
-            return NULL; // Retorna NULL para indicar cancelamento
-        } else if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) { // Backspace
-            // Processa backspace localmente
+    while (1) {
+        if (!dialog->win) {
+            curs_set(0);
+            return NULL;
+        }
+
+        dialog_draw_chrome(dialog);
+        dialog_clear_interior(dialog);
+
+        mvwprintw(dialog->win, 2, 2, "Filename:");
+        mvwprintw(dialog->win, 4, 2, "%.*s", dialog->width - 4, filename);
+        mvwprintw(dialog->win, dialog->height - 3, 2, "%.*s",
+                  dialog->width - 4, "Enter: Confirm  ESC: Cancel");
+        wmove(dialog->win, 4, 2 + utf8_str_width(filename));
+        wrefresh(dialog->win);
+
+        int ch = 0;
+        int got_printable = 0;
+        char utf8buf[8];
+        int utf8len = 0;
+        int ret = dialog_get_wch(dialog, &ch, &got_printable,
+                                 utf8buf, sizeof(utf8buf), &utf8len);
+        if (ret == ERR) {
+            curs_set(0);
+            return NULL;
+        }
+
+        if (ch == KEY_RESIZE) continue;  /* redesenha com as novas dimensões */
+
+        if (ch == 10 || ch == KEY_ENTER || ch == '\r')
+            break;
+
+        if (ch == 27) {
+            curs_set(0);
+            return NULL;
+        }
+
+        if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) {
             if (pos > 0) {
-                pos--; // Decrementa a posição do cursor
-                filename[pos] = '\0'; // Limpa o caractere apagado
-                // Limpa e reescreve a linha de input para manter visual consistente
-                mvwprintw(dialog->win, 4, 2, "%-50s", filename); // Reescreve a linha com o nome atualizado
-                wmove(dialog->win, 4, 2 + pos); // Move o cursor para a posição atualizada
-                wrefresh(dialog->win); // Atualiza a tela
+                int del = utf8_prev_char_bytes(filename, pos);
+                pos -= del;
+                filename[pos] = '\0';
             }
-        } else if (ch >= 32 && ch <= 126 && pos < (int)sizeof(filename) - 2) { // Aceita apenas caracteres imprimíveis e respeita o limite do buffer
-            filename[pos] = (char)ch; // Armazena o caractere no buffer
-            filename[pos + 1] = '\0'; // Termina a string no próximo caractere
-            pos++; // Incrementa a posição do cursor
-            mvwprintw(dialog->win, 4, 2, "%s", filename); // Reescreve a linha com o nome atualizado
-            wmove(dialog->win, 4, 2 + pos);
-            wrefresh(dialog->win);
-        } else {
-            // Teclas não tratadas são ignoradas e um beep é emitido como aviso
+            continue;
+        }
+
+        if (got_printable && pos + utf8len < (int)sizeof(filename) - 1) {
+            memcpy(filename + pos, utf8buf, (size_t)utf8len);
+            pos += utf8len;
+            filename[pos] = '\0';
+        } else if (!got_printable && ch > 0) {
             beep();
         }
     }
 
-
-    noecho(); // Finaliza modo de entrada
-    keypad(dialog->win, FALSE); // Desativa teclas especiais da janela (setas, enter, etc.)
-    curs_set(0); // Oculta o cursor
-
-    // Se o usuário digitou algo, valida via process_filename
-    if (strlen(filename) > 0) {
-        char *processed = process_filename(filename); // Processa o nome do arquivo
-        if (!processed) { // Se o nome não é válido, mostra erro
-            mvwprintw(dialog->win, dialog->height - 5, 2, "Error: Unsupported file type!");
-            wrefresh(dialog->win);
-            napms(1000); // Espera 1 segundo para mostrar erro (talvez 1s seja tempo demais, analizar depois nos testes (anteriormente 2s... muita espera))
-            curs_set(0);
-            return NULL;
-        }
-        // Sucesso: retorna a string processada (que tipicamente é alocada)
-        curs_set(0);
-        return processed;
-    }
-
-    // Se vazio, considera como cancelado
     curs_set(0);
-    return NULL;
 
+    if (strlen(filename) == 0)
+        return NULL;
+
+    char *processed = process_filename(filename);
+    if (!processed) {
+        if (dialog->win) {
+            dialog_draw_chrome(dialog);
+            dialog_clear_interior(dialog);
+            mvwprintw(dialog->win,
+                      dialog->height > 5 ? dialog->height - 5 : 1, 2,
+                      "%.*s", dialog->width - 4, "Error: Unsupported file type!");
+            wrefresh(dialog->win);
+            napms(1000);
+        }
+        return NULL;
+    }
+    return processed;
 }
 
+/* ---- diretório ----------------------------------------------------------- */
 
-static void reload_dirs(char dirs[50][256], int *num_dirs, int *selected, char *selected_path) { // Preenche a matriz `dirs` com nomes de subdiretórios do diretório atual. Insere ".." como primeira entrada salvo quando já estivermos na raiz ("/").
+static void reload_dirs(char dirs[50][256], int *num_dirs, int *selected,
+                        char *selected_path) {
+    *num_dirs = 0;
 
-    *num_dirs = 0; // Inicializa o número de diretórios encontrados
-
-    // Se não estivermos na raiz, adiciona opção de voltar ("..")
     if (strlen(selected_path) > 1) {
         strcpy(dirs[*num_dirs], "..");
         (*num_dirs)++;
     }
 
-    DIR *dir = opendir("."); // Abre o diretório atual
-    if (dir) { // Se o diretório foi aberto com sucesso
+    DIR *dir = opendir(".");
+    if (dir) {
         struct dirent *entry;
-        while ((entry = readdir(dir)) != NULL && *num_dirs < 49) { // Enquanto houver entradas e não ultrapassarmos o limite
-            // Considera apenas entradas do tipo diretório e que não comecem com '.' (analizar depois se é ideal mostrar diretórios ocultos)
+        while ((entry = readdir(dir)) != NULL && *num_dirs < 49) {
             if (entry->d_type == DT_DIR && entry->d_name[0] != '.') {
-                strncpy(dirs[*num_dirs], entry->d_name, 255); // Copia o nome do diretório para a matriz `dirs`
-                dirs[*num_dirs][255] = '\0'; // Define o caractere nulo no final da string
+                strncpy(dirs[*num_dirs], entry->d_name, 255);
+                dirs[*num_dirs][255] = '\0';
                 (*num_dirs)++;
             }
         }
-        closedir(dir); // Fecha o diretório após ler todas as entradas
+        closedir(dir);
     }
-    *selected = 0; // Define o índice selecionado como 0 (primeira entrada)
-
+    *selected = 0;
 }
 
-char* directory_dialog(Dialog *dialog, const char *current_path) { // Exibe um diálogo que permite navegar entre diretórios, selecionar o diretório atual ou cancelar.
+char *directory_dialog(Dialog *dialog, const char *current_path) {
+    (void)current_path;
+    if (!dialog || !dialog->win) return NULL;
 
-    static char selected_path[512]; // Armazena o caminho do diretório selecionado
-    char dirs[50][256]; // Armazena os nomes dos diretórios disponíveis
-    int num_dirs = 0; // Contador de diretórios disponíveis
-    int selected = 0; // Índice do diretório selecionado
-    int scroll_offset = 0; // Deslocamento de rolagem para exibir diretórios fora da área visível
+    static char selected_path[512];
+    char dirs[50][256];
+    int num_dirs = 0;
+    int selected = 0;
+    int scroll_offset = 0;
 
-    // Inicialmente é obtido o diretório atual de trabalho
-    getcwd(selected_path, sizeof(selected_path));
+    if (!getcwd(selected_path, sizeof(selected_path)))
+        snprintf(selected_path, sizeof(selected_path), ".");
 
-    // Carrega os subdiretórios na lista
     reload_dirs(dirs, &num_dirs, &selected, selected_path);
 
     while (1) {
-        // Limpa a área interna do diálogo
-        for (int i = 1; i < dialog->height - 1; i++) {
-            mvwhline(dialog->win, i, 1, ' ', dialog->width - 2);
-        }
+        if (!dialog->win) return NULL;
 
-        // Mostra diretório atual (truncado se necessário para caber)
-        mvwprintw(dialog->win, 1, 2, "Current: %.*s", dialog->width - 12, selected_path);
+        dialog_draw_chrome(dialog);
+        dialog_clear_interior(dialog);
 
-        // Título da lista
+        mvwprintw(dialog->win, 1, 2, "Current: %.*s",
+                  dialog->width - 12, selected_path);
         mvwprintw(dialog->win, 3, 2, "Select directory:");
 
-        int max_display = 8; // espaço útil para listar entradas
-        for (int i = 0; i < num_dirs && i < max_display; i++) { // Percorre os diretórios disponíveis
-        	int display_index = scroll_offset + i;
-		    if (display_index == selected) {
-		        // Destaque visual para a linha selecionada
-		        wattron(dialog->win, A_REVERSE);
-		        mvwprintw(dialog->win, 5 + i, 2, " [%s] ", dirs[display_index]);
-		        wattroff(dialog->win, A_REVERSE);
-		    } else { // Diretório não selecionado
-		        mvwprintw(dialog->win, 5 + i, 2, " [%s] ", dirs[display_index]);
-		    }
+        int max_display = dialog->height - 8;
+        if (max_display < 1) max_display = 1;
+
+        for (int i = 0; i < num_dirs && i < max_display; i++) {
+            int display_index = scroll_offset + i;
+            if (display_index >= num_dirs) break;
+
+            if (display_index == selected) wattron(dialog->win, A_REVERSE);
+            mvwprintw(dialog->win, 5 + i, 2, " [%.*s] ",
+                      dialog->width - 8, dirs[display_index]);
+            if (display_index == selected) wattroff(dialog->win, A_REVERSE);
         }
 
-        // Instruções de uso na parte inferior do diálogo
-        mvwprintw(dialog->win, dialog->height - 3, 2, "Arrows: Navigate  Enter: Open");
-        mvwprintw(dialog->win, dialog->height - 2, 2, "S: Save on current path  ESC: Cancel");
+        mvwprintw(dialog->win, dialog->height - 3, 2, "%.*s",
+                  dialog->width - 4, "Arrows: Navigate  Enter: Open");
+        mvwprintw(dialog->win, dialog->height - 2, 2, "%.*s",
+                  dialog->width - 4, "S: Save on current path  ESC: Cancel");
 
-        wrefresh(dialog->win); // Atualiza a tela com as alterações
+        wrefresh(dialog->win);
 
-        int ch = wgetch(dialog->win); // Captura a tecla pressionada pelo usuário
+        int ch = dialog_getch(dialog);
+        if (ch == ERR) return NULL;
 
         switch (ch) {
-            case 27: // ESC — cancelar
+            case KEY_RESIZE:
+                continue;  /* redesenha com as novas dimensões */
+
+            case 27:
                 return NULL;
 
-            case 10: // Enter — entrar no diretório selecionado (ou voltar caso "..")
+            case 10:
+            case KEY_ENTER:
                 if (num_dirs > 0) {
                     if (strcmp(dirs[selected], "..") == 0) {
                         chdir("..");
-                        getcwd(selected_path, sizeof(selected_path)); // Obtém o novo caminho após voltar
-                    } else { // Diretório selecionado, entra no diretório
-                        if (chdir(dirs[selected]) == 0) {
-                            getcwd(selected_path, sizeof(selected_path)); // Obtém o novo caminho após entrar no diretório
-                        }
+                        getcwd(selected_path, sizeof(selected_path));
+                    } else if (chdir(dirs[selected]) == 0) {
+                        getcwd(selected_path, sizeof(selected_path));
                     }
-                    // Recarrega a lista após mudança de diretório
                     reload_dirs(dirs, &num_dirs, &selected, selected_path);
                     scroll_offset = 0;
                 }
                 break;
 
-            case 259: // KEY_UP
-                if (selected > 0){
-                	selected--;
-                 	if(selected < scroll_offset){
-                 		scroll_offset = selected;
-                 	}
+            case KEY_UP:
+                if (selected > 0) {
+                    selected--;
+                    if (selected < scroll_offset)
+                        scroll_offset = selected;
                 }
                 break;
 
-            case 258: // KEY_DOWN
+            case KEY_DOWN:
                 if (selected < num_dirs - 1) {
                     selected++;
-                    if (selected >= scroll_offset + max_display) {
+                    if (selected >= scroll_offset + max_display)
                         scroll_offset = selected - max_display + 1;
-                    }
                 }
                 break;
 
-            case 's': case 'S': // Selecionar diretório atual e retornar seu caminho
+            case 's':
+            case 'S':
                 return strdup(selected_path);
 
             default:
-                // Ignora outras teclas
                 break;
         }
     }
-
 }
 
-int confirm_dialog(Dialog *dialog, const char *message) { // Exibe uma caixa de confirmação simples contendo uma mensagem e permitindo que o usuário escolha Yes (y/Y) ou No (n/N). ESC retorna (n/N).
+/* ---- confirmação / modo -------------------------------------------------- */
 
-    // Limpa a área interna do diálogo
-    for (int i = 1; i < dialog->height - 1; i++) {
-        mvwhline(dialog->win, i, 1, ' ', dialog->width - 2);
+int confirm_dialog(Dialog *dialog, const char *message) {
+    if (!dialog || !dialog->win) return 0;
+
+    while (1) {
+        if (!dialog->win) return 0;
+
+        dialog_draw_chrome(dialog);
+        dialog_clear_interior(dialog);
+
+        int msg_y = dialog->height >= 6 ? 3 : 1;
+        int opt_y = dialog->height >= 5 ? dialog->height - 3 : dialog->height - 2;
+        if (opt_y <= msg_y) opt_y = msg_y + 1;
+        if (opt_y >= dialog->height - 1) opt_y = dialog->height - 2;
+        if (opt_y < 1) opt_y = 1;
+
+        mvwprintw(dialog->win, msg_y, 2, "%.*s",
+                  dialog->width - 4, message ? message : "");
+        mvwprintw(dialog->win, opt_y, 2, "%.*s",
+                  dialog->width - 4, "[Y/Enter] Yes  [N/n] No  [ESC] Cancel");
+        wrefresh(dialog->win);
+
+        int ch = dialog_getch(dialog);
+        if (ch == ERR) return 0;
+        if (ch == KEY_RESIZE) continue;  /* redesenha com as novas dimensões */
+        if (ch == 27) return -1;  /* ESC = cancelar, volta ao chamador sem tomar ação */
+        if (ch == 'y' || ch == 'Y' || ch == 10 || ch == KEY_ENTER) return 1;
+        if (ch == 'n' || ch == 'N') return 0;
     }
-
-    // Mostra a mensagem e as opções (Enter também confirma)
-    mvwprintw(dialog->win, 3, 2, "%s", message);
-    mvwprintw(dialog->win, dialog->height - 3, 2, "[Y/Enter] Yes  [N/n] No");
-
-    wrefresh(dialog->win); // Atualiza a tela com as novas informações
-
-    int ch; // Armazena a tecla pressionada pelo usuário
-    while ((ch = wgetch(dialog->win)) != 27) { // ESC
-        if (ch == 'y' || ch == 'Y' || ch == 10 || ch == KEY_ENTER) {
-            return 1; // Yes (Enter também confirma)
-        } else if (ch == 'n' || ch == 'N') {
-            return 0; // No
-        }
-    }
-
-    // Se pressionou ESC, considera como No
-    return 0;
-
 }
 
-bool mode_dialog(Dialog *dialog, const char *message) { // Exibe uma caixa de diálogo de modo (Enable/Disable) e retorna true/false com base na escolha do usuário.
+bool mode_dialog(Dialog *dialog, const char *message) {
+    if (!dialog || !dialog->win) return false;
 
-    // Limpa área interna (igual às outras funções)
-    for (int i = 1; i < dialog->height - 1; i++) {
-        mvwhline(dialog->win, i, 1, ' ', dialog->width - 2);
+    while (1) {
+        if (!dialog->win) return false;
+
+        dialog_draw_chrome(dialog);
+        dialog_clear_interior(dialog);
+
+        int msg_y = dialog->height >= 6 ? 3 : 1;
+        int opt_y = dialog->height >= 5 ? dialog->height - 3 : dialog->height - 2;
+        if (opt_y <= msg_y) opt_y = msg_y + 1;
+        if (opt_y >= dialog->height - 1) opt_y = dialog->height - 2;
+        if (opt_y < 1) opt_y = 1;
+
+        mvwprintw(dialog->win, msg_y, 2, "%.*s",
+                  dialog->width - 4, message ? message : "");
+        mvwprintw(dialog->win, opt_y, 2, "%.*s",
+                  dialog->width - 4, "[Y/Enter] Enable  [N/n] Disable");
+        wrefresh(dialog->win);
+
+        int ch = dialog_getch(dialog);
+        if (ch == ERR) return false;
+        if (ch == KEY_RESIZE) continue;  /* redesenha com as novas dimensões */
+        if (ch == 27) return false;
+        if (ch == 'y' || ch == 'Y' || ch == 10 || ch == KEY_ENTER) return true;
+        if (ch == 'n' || ch == 'N') return false;
     }
-
-    mvwprintw(dialog->win, 3, 2, "%s", message);
-    mvwprintw(dialog->win, dialog->height - 3, 2, "[Y/Enter] Enable  [N/n] Disable");
-
-    wrefresh(dialog->win); // Atualiza a tela com as novas informações
-
-    int ch; // Armazena a tecla pressionada pelo usuário
-    while ((ch = wgetch(dialog->win)) != 27) { // !ESC
-        if (ch == 'y' || ch == 'Y' || ch == 10 || ch == KEY_ENTER){ // Enter também confirma
-            return true;
-        }
-        if (ch == 'n' || ch == 'N'){
-            return false;
-        }
-    }
-
-    return false; // ESC = desativa
-
 }
