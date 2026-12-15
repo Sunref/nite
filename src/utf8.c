@@ -109,6 +109,6 @@ int utf8_from_wchar(wchar_t wc, char *out, size_t out_size) {
         out[0] = '\0'; // Garante que o buffer não contenha dados parciais ou lixo em caso de erro
         return 0;
     }
-    if (n < out_size) out[n] = '\0'; // Adiciona o terminador nulo após os bytes codificados, se houver espaço disponível
+    out[n] = '\0'; // Adiciona o terminador nulo (n < out_size já foi garantido acima)
     return (int)n; // Retorna o número de bytes escritos no buffer para que o chamador saiba quanto avançar
 }

@@ -298,7 +298,7 @@ char *file_browser_dialog(Dialog *dialog, const char *start_path) {
 
         DIR *dir = opendir(current_path);
         if (dir) {
-            struct dirent *entry;
+            const struct dirent *entry;
             while ((entry = readdir(dir)) != NULL) {
                 if (entry->d_name[0] == '.') continue;
 
@@ -420,16 +420,20 @@ char *file_browser_dialog(Dialog *dialog, const char *start_path) {
                         if (last_slash && last_slash != current_path)
                             *last_slash = '\0';
                     } else {
-                        char new_path[512];
-                        snprintf(new_path, sizeof(new_path), "%s/%s",
-                                 current_path, entries[selected]);
-                        strncpy(current_path, new_path, sizeof(current_path) - 1);
-                        current_path[sizeof(current_path) - 1] = '\0';
+                        // current_path (512) + "/" + nome (até 255) pode chegar a 768 bytes
+                        char new_path[1024];
+                        int n = snprintf(new_path, sizeof(new_path), "%s/%s",
+                                         current_path, entries[selected]);
+                        // Só entra na pasta se o caminho novo couber em current_path
+                        if (n > 0 && (size_t)n < sizeof(current_path)) {
+                            strncpy(current_path, new_path, sizeof(current_path) - 1);
+                            current_path[sizeof(current_path) - 1] = '\0';
+                        }
                     }
                     selected = 0;
                     scroll_offset = 0;
                 } else {
-                    char full_path[512];
+                    char full_path[1024]; // 512 + "/" + 255 cabe com folga
                     snprintf(full_path, sizeof(full_path), "%s/%s",
                              current_path, entries[selected]);
                     return strdup(full_path);
@@ -566,7 +570,7 @@ char *filename_dialog(Dialog *dialog, const char *current_name) {
 /* ---- diretório ----------------------------------------------------------- */
 
 static void reload_dirs(char dirs[50][256], int *num_dirs, int *selected,
-                        char *selected_path) {
+                        const char *selected_path) {
     *num_dirs = 0;
 
     if (strlen(selected_path) > 1) {
@@ -576,7 +580,7 @@ static void reload_dirs(char dirs[50][256], int *num_dirs, int *selected,
 
     DIR *dir = opendir(".");
     if (dir) {
-        struct dirent *entry;
+        const struct dirent *entry;
         while ((entry = readdir(dir)) != NULL && *num_dirs < 49) {
             if (entry->d_type == DT_DIR && entry->d_name[0] != '.') {
                 strncpy(dirs[*num_dirs], entry->d_name, 255);

@@ -11,7 +11,6 @@
 #include <ncurses.h>
 #include <string.h>
 
-static int current_line_len(EditorBuffer *buffer);
 static void handle_system_clipboard(char *dest, int max_len);
 static void set_system_clipboard(const char *text);
 static void selection_bounds(const Selection *sel, int *sl, int *sc, int *el, int *ec);
@@ -191,7 +190,7 @@ static void copy_selection_to_clipboard(EditorBuffer *buffer, const Selection *s
     for (int L = sl; L <= el && i < max_len - 1; L++) { // Percorre as linhas da seleção.
         if (L >= buffer->num_lines) break; // Se a linha não existir, sai do loop.
 
-        char *line = buffer->lines[L]; // Obtém a linha atual.
+        const char *line = buffer->lines[L]; // Obtém a linha atual.
 
         if (!line) { if (L < el) dest[i++] = '\n'; continue; } // Se a linha não existir, adiciona uma quebra de linha e continua.
 
@@ -236,7 +235,7 @@ static void delete_selection(EditorBuffer *buffer, Selection *sel) {
         buffer->current_col = sc; // Atualizar a coluna atual do cursor para a coluna inicial da seleção.
     } else { // Se a seleção abranger mais de uma linha.
         char *line_sl = buffer->lines[sl]; // Obter a linha inicial da seleção.
-        char *line_el = buffer->lines[el]; // Obter a linha final da seleção.
+        const char *line_el = buffer->lines[el]; // Obter a linha final da seleção.
         int len_sl = line_sl ? (int)strlen(line_sl) : 0; // Obter o comprimento da linha inicial da seleção.
         int len_el = line_el ? (int)strlen(line_el) : 0; // Obter o comprimento da linha final da seleção.
 
@@ -342,7 +341,7 @@ void handle_paste(EditorBuffer *buffer) { // Função para lidar com a ação de
         free(after_cursor);
         return;
     }
-    char *token = clip_copy; // Ponteiro para o início do segmento atual sendo processado, avançando pelo conteúdo do clipboard à medida que cada segmento é inserido no buffer.
+    const char *token = clip_copy; // Ponteiro para o início do segmento atual sendo processado, avançando pelo conteúdo do clipboard à medida que cada segmento é inserido no buffer.
 
     int first = 1; // Flag para indicar se estamos processando o primeiro segmento do clipboard, que é tratado de forma diferente dos demais por ser inserido na linha atual em vez de criar uma nova linha.
 
@@ -503,7 +502,7 @@ void history_destroy(EditorHistory *h) { // Função para destruir a estrutura d
 
 }
 
-void history_push(EditorHistory *h, EditorBuffer *buffer) { // Função para salvar o estado atual do buffer do editor na pilha de undo, permitindo que o usuário possa desfazer as ações realizadas posteriormente. A função também limpa a pilha de redo, pois qualquer nova ação invalida a possibilidade de refazer ações anteriores. O estado salvo inclui o número de linhas, a posição do cursor (linha e coluna) e o conteúdo de cada linha do buffer, garantindo que o estado completo do editor seja armazenado para que possa ser restaurado corretamente durante uma operação de undo.
+void history_push(EditorHistory *h, const EditorBuffer *buffer) { // Função para salvar o estado atual do buffer do editor na pilha de undo, permitindo que o usuário possa desfazer as ações realizadas posteriormente. A função também limpa a pilha de redo, pois qualquer nova ação invalida a possibilidade de refazer ações anteriores. O estado salvo inclui o número de linhas, a posição do cursor (linha e coluna) e o conteúdo de cada linha do buffer, garantindo que o estado completo do editor seja armazenado para que possa ser restaurado corretamente durante uma operação de undo.
 
     for (int i = 0; i < MAX_UNDO; i++) { // Limpar a pilha de redo, pois qualquer nova ação invalida a possibilidade de refazer ações anteriores. O loop itera sobre cada snapshot na pilha de redo (h->redo_stack) e libera a memória alocada para as linhas de cada snapshot, garantindo que não haja vazamentos de memória ao limpar a pilha de redo. Após liberar a memória das linhas, o ponteiro para as linhas é definido como NULL para evitar acessos inválidos no futuro.
         if (h->redo_stack[i].lines) {
@@ -560,7 +559,7 @@ void history_undo(EditorHistory *h, EditorBuffer *buffer) { // Função para des
     }
 
     // Restaurar snapshot do undo
-    EditorSnapshot *snap = &h->undo_stack[h->undo_top];
+    const EditorSnapshot *snap = &h->undo_stack[h->undo_top];
     for (int i = 0; i < buffer->num_lines; i++) free(buffer->lines[i]);
 
     buffer->num_lines    = snap->num_lines; // Restaurar o número de linhas do buffer para o valor armazenado no snapshot do undo, garantindo que o buffer tenha a quantidade correta de linhas após a restauração.
@@ -581,7 +580,7 @@ void history_redo(EditorHistory *h, EditorBuffer *buffer) { // Função para ref
 
     if (h->redo_count <= 0) return; // Verificar se há ações para refazer, verificando se a contagem de redo (h->redo_count) é menor ou igual a 0. Se não houver ações para refazer, a função retorna imediatamente, evitando qualquer alteração no buffer.
 
-    EditorSnapshot *snap = &h->redo_stack[h->redo_top]; // Obter o snapshot do redo que será restaurado, usando o topo da pilha de redo (h->redo_top) para acessar o snapshot correspondente. Este snapshot contém o estado do buffer antes da última ação desfeita, e será usado para restaurar o buffer ao estado anterior.
+    const EditorSnapshot *snap = &h->redo_stack[h->redo_top]; // Obter o snapshot do redo que será restaurado, usando o topo da pilha de redo (h->redo_top) para acessar o snapshot correspondente. Este snapshot contém o estado do buffer antes da última ação desfeita, e será usado para restaurar o buffer ao estado anterior.
     for (int i = 0; i < buffer->num_lines; i++) free(buffer->lines[i]); // Liberar a memória das linhas atuais do buffer para evitar vazamentos de memória, iterando sobre cada linha do buffer (buffer->lines) e liberando a memória alocada para cada linha.
 
     buffer->num_lines    = snap->num_lines; // Restaurar o número de linhas do buffer para o valor armazenado no snapshot do redo, garantindo que o buffer tenha a quantidade correta de linhas após a restauração.

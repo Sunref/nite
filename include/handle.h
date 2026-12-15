@@ -32,7 +32,7 @@ void handle_paste(EditorBuffer *buffer);
 // Funções para gerenciamento de histórico de "undo/redo"
 EditorHistory* history_create();
 void history_destroy(EditorHistory *h);
-void history_push(EditorHistory *h, EditorBuffer *buffer);
+void history_push(EditorHistory *h, const EditorBuffer *buffer);
 void history_undo(EditorHistory *h, EditorBuffer *buffer);
 void history_redo(EditorHistory *h, EditorBuffer *buffer);
 

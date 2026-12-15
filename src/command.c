@@ -43,7 +43,7 @@ EditorBuffer *load_help_file(void) {
     ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
     if (n > 0) {
         exe[n] = '\0';
-        char *dir = dirname(exe);
+        const char *dir = dirname(exe);
         char path[PATH_MAX];
         snprintf(path, sizeof(path), "%s/../help.txt", dir);
         buf = load_file(path);
@@ -65,15 +65,20 @@ EditorBuffer* load_file(const char *filepath) { // Função auxiliar para carreg
         return NULL; // Não conseguiu abrir o arquivo
     }
 
-    EditorBuffer *buffer = malloc(sizeof(EditorBuffer)); // Aloca memória para o buffer
+    // calloc zera os campos (syntax, contadores, cursor); depois checamos cada alocação
+    EditorBuffer *buffer = calloc(1, sizeof(EditorBuffer));
+    if (!buffer) {
+        fclose(file);
+        return NULL;
+    }
     buffer->capacity = 100; // Capacidade inicial
     buffer->lines = malloc(buffer->capacity * sizeof(char*)); // Aloca memória para as linhas
-    buffer->num_lines = 0; // Número de linhas atual
     buffer->filename = strdup(filepath); // Nome do arquivo
-    buffer->modified = 0; // Flag se o arquivo foi modificado
-    buffer->current_line = 0; // Linha atual do cursor
-    buffer->current_col = 0; // Coluna atual do cursor
-    buffer->syntax = NULL; // Contexto de syntax para o buffer
+    if (!buffer->lines || !buffer->filename) {
+        fclose(file);
+        free_editor_buffer(buffer); // aceita buffer parcialmente construído (num_lines == 0)
+        return NULL;
+    }
 
     char line_buf[1024]; // Buffer para ler cada linha do arquivo
     while (fgets(line_buf, sizeof(line_buf), file)) { // Lê cada linha do arquivo
@@ -98,7 +103,13 @@ EditorBuffer* load_file(const char *filepath) { // Função auxiliar para carreg
             buffer->capacity = new_cap;
         }
 
-        buffer->lines[buffer->num_lines] = strdup(line_buf); // Copia a linha para o buffer
+        char *copy = strdup(line_buf); // Copia a linha para o buffer
+        if (!copy) {
+            fclose(file);
+            free_editor_buffer(buffer);
+            return NULL;
+        }
+        buffer->lines[buffer->num_lines] = copy;
         buffer->num_lines++; // Incrementa o número de linhas
     }
 
@@ -107,6 +118,10 @@ EditorBuffer* load_file(const char *filepath) { // Função auxiliar para carreg
     // Se arquivo estava vazio, adicionar uma linha vazia
     if (buffer->num_lines == 0) {
         buffer->lines[0] = malloc(256); // Aloca memória para a linha vazia
+        if (!buffer->lines[0]) {
+            free_editor_buffer(buffer);
+            return NULL;
+        }
         buffer->lines[0][0] = '\0'; // Inicializa a linha vazia
         buffer->num_lines = 1; // Incrementa o número de linhas
         buffer->current_col = 0;  // Linha vazia, cursor no início
@@ -237,8 +252,11 @@ int process_command(const char *cmd, char *status_msg, size_t msg_size, WINDOW *
     if (strcmp(cmd, CMD_NEW) == 0) {
         // `create_new_file()` cria um `EditorBuffer` (detalhes na implementacao de editor.h)
         EditorBuffer *buffer = create_new_file();
-        // Define nome do arquivo somente na hora de salvar
-        buffer->filename = NULL;
+        if (!buffer) {
+            snprintf(status_msg, msg_size, "Not enough memory to create a new file.");
+            return 0;
+        }
+        // O nome do arquivo só é definido na hora de salvar (create_new_file deixa filename == NULL)
         enter_editor_mode(buffer, win);
         erase();
         free_editor_buffer(buffer);

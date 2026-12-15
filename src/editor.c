@@ -21,16 +21,19 @@
 
 EditorBuffer* create_new_file() {
 
-    EditorBuffer *buffer = malloc(sizeof(EditorBuffer)); // Alocar memória para o buffer do editor, que é a estrutura principal que armazena o conteúdo do arquivo, o nome do arquivo, o estado de modificação e a posição do cursor.
+    // calloc zera todos os campos (filename, syntax, contadores e cursor)
+    EditorBuffer *buffer = calloc(1, sizeof(EditorBuffer));
+    if (!buffer) return NULL;
+
     buffer->lines = malloc(INITIAL_CAPACITY * sizeof(char*)); // Alocar array de linhas
+    if (!buffer->lines) { free(buffer); return NULL; }
+
     buffer->lines[0] = malloc(256);  // Primeira linha vazia
+    if (!buffer->lines[0]) { free(buffer->lines); free(buffer); return NULL; }
+
     buffer->lines[0][0] = '\0'; // Iniciar com string vazia
     buffer->num_lines = 1; // Iniciar com 1 linha (mesmo que vazia)
     buffer->capacity = INITIAL_CAPACITY; // Capacidade inicial
-    buffer->filename = NULL; // Sem nome inicialmente
-    buffer->modified = 0; // Ainda não modificado
-    buffer->current_line = 0; // Cursor começa na primeira linha
-    buffer->current_col = 0;  // Linha inicia vazia
     return buffer; // Retornar o buffer criado
 
 }
@@ -76,7 +79,7 @@ static int current_line_len(EditorBuffer *buffer) {
 
 	if (!buffer || !buffer->lines || buffer->num_lines <= 0) return 0; // Se o buffer é nulo ou vazio, retorna 0.
 	if (buffer->current_line < 0 || buffer->current_line >= buffer->num_lines) return 0; // Se a linha atual é inválida, retorna 0.
-	char *line = buffer->lines[buffer->current_line]; // Obter a linha atual do buffer.
+	const char *line = buffer->lines[buffer->current_line]; // Obter a linha atual do buffer.
 
 	return line ? (int)strlen(line) : 0; // Retornar o comprimento da linha atual, evitando SIGSEGV.
 
@@ -229,7 +232,7 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
                     cmdlen = 0;
                     cmdbuf[0] = '\0';
                     continue;
-                } else if (next_ret != ERR) {
+                } else {
                     unget_wch(next_w);
                 }
                 continue;
@@ -785,7 +788,6 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
         int ch = 0;
         int got_printable = 0;
         char utf8buf[8];
-        int utf8len = 0;
 
         if (input_ret == KEY_CODE_YES) {
             ch = (int)wch;
@@ -793,7 +795,7 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
             if (wch < 32 || wch == 127) {
                 ch = (int)wch; /* control keys (Ctrl+A, Enter, Backspace, etc.) */
             } else if (iswprint((wint_t)wch)) {
-                utf8len = utf8_from_wchar((wchar_t)wch, utf8buf, sizeof(utf8buf));
+                int utf8len = utf8_from_wchar((wchar_t)wch, utf8buf, sizeof(utf8buf));
                 got_printable = (utf8len > 0);
                 ch = -1;
             } else {
@@ -859,7 +861,7 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
             case KEY_LEFT:
                 sel.active = 0;
                 if (buffer->current_col > 0) {
-                    char *line = buffer->lines[buffer->current_line];
+                    const char *line = buffer->lines[buffer->current_line];
                     buffer->current_col -= utf8_prev_char_bytes(line, buffer->current_col);
                 }
                 break;
@@ -867,7 +869,7 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
             case KEY_RIGHT:
                 sel.active = 0;
             	if (buffer->current_col < current_line_len(buffer)) {
-                    char *line = buffer->lines[buffer->current_line];
+                    const char *line = buffer->lines[buffer->current_line];
                     buffer->current_col += utf8_char_bytes(line + buffer->current_col);
                 }
                 break;
@@ -887,45 +889,45 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
             case 581: { // Ctrl+↑ = Ir para o início da palavra
                 sel.active = 0;
                 char *line = buffer->lines[buffer->current_line];
-                int col = buffer->current_col;
-                while (col > 0) {
-                    int prev = utf8_prev_char_bytes(line, col);
+                int wcol = buffer->current_col;
+                while (wcol > 0) {
+                    int prev = utf8_prev_char_bytes(line, wcol);
                     wchar_t wc;
-                    if (!utf8_to_wchar(line + col - prev, &wc)) break;
+                    if (!utf8_to_wchar(line + wcol - prev, &wc)) break;
                     if (iswalnum(wc) || wc == L'_') break;
-                    col -= prev;
+                    wcol -= prev;
                 }
-                while (col > 0) {
-                    int prev = utf8_prev_char_bytes(line, col);
+                while (wcol > 0) {
+                    int prev = utf8_prev_char_bytes(line, wcol);
                     wchar_t wc;
-                    if (!utf8_to_wchar(line + col - prev, &wc)) break;
+                    if (!utf8_to_wchar(line + wcol - prev, &wc)) break;
                     if (!(iswalnum(wc) || wc == L'_')) break;
-                    col -= prev;
+                    wcol -= prev;
                 }
-                buffer->current_col = col;
+                buffer->current_col = wcol;
                 break;
             }
 
             case 540: { // Ctrl+↓ = Ir para o fim da palavra
                 sel.active = 0;
-                char *line = buffer->lines[buffer->current_line];
+                const char *line = buffer->lines[buffer->current_line];
                 int len = current_line_len(buffer);
-                int col = buffer->current_col;
-                while (col < len) {
+                int wcol = buffer->current_col;
+                while (wcol < len) {
                     wchar_t wc;
-                    int n = utf8_to_wchar(line + col, &wc);
+                    int n = utf8_to_wchar(line + wcol, &wc);
                     if (n <= 0) break;
                     if (iswalnum(wc) || wc == L'_') break;
-                    col += n;
+                    wcol += n;
                 }
-                while (col < len) {
+                while (wcol < len) {
                     wchar_t wc;
-                    int n = utf8_to_wchar(line + col, &wc);
+                    int n = utf8_to_wchar(line + wcol, &wc);
                     if (n <= 0) break;
                     if (!(iswalnum(wc) || wc == L'_')) break;
-                    col += n;
+                    wcol += n;
                 }
-                buffer->current_col = col;
+                buffer->current_col = wcol;
                 break;
             }
 
@@ -981,7 +983,7 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
 			        sel.start_col  = buffer->current_col;
 			    }
 			if (buffer->current_col < current_line_len(buffer)) {
-			        char *line = buffer->lines[buffer->current_line];
+			        const char *line = buffer->lines[buffer->current_line];
 			        buffer->current_col += utf8_char_bytes(line + buffer->current_col);
 			    }
 			    sel.end_line = buffer->current_line;
@@ -995,7 +997,7 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
 			        sel.start_col  = buffer->current_col;
 			    }
 			    if (buffer->current_col > 0) {
-			        char *line = buffer->lines[buffer->current_line];
+			        const char *line = buffer->lines[buffer->current_line];
 			        buffer->current_col -= utf8_prev_char_bytes(line, buffer->current_col);
 			    }
 			    sel.end_line = buffer->current_line;
