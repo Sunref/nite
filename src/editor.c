@@ -91,7 +91,7 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
 
     // Modo de comando
     int command_line_active = 0; // Flag para indicar se o modo de comando está ativo, permitindo ao usuário digitar comandos específicos para ações como salvar ou sair
-    char cmdbuf[512]; // Buffer para armazenar o comando digitado pelo usuário no modo de comando
+    char cmdbuf[512] = ""; // Buffer para armazenar o comando digitado pelo usuário no modo de comando
     int cmdlen = 0; // Comprimento atual do comando digitado, usado para controlar a posição do cursor e a edição do comando
     EditorHistory *history = history_create(); // Criar o histórico de "undo/redo" para o editor, permitindo que o usuário possa desfazer ou refazer ações realizadas durante a edição. O histórico é inicializado vazio e será preenchido com snapshots do estado do buffer à medida que o usuário realiza ações de edição.
     history_push(history, buffer); // Adicionar o estado inicial do buffer ao histórico, permitindo que o usuário possa desfazer até o estado inicial se desejar. Isso garante que o histórico tenha um ponto de partida para as operações de undo/redo, mesmo antes de qualquer ação de edição ser realizada.
@@ -1047,7 +1047,7 @@ void read_only(EditorBuffer *buffer, WINDOW *win) {
 
 	int display_start = 0;
 	int command_line_active = 0;
-	char cmdbuf[512];
+	char cmdbuf[512] = "";
 	int cmdlen = 0;
 	int row = 0, col = 0;
 
@@ -1224,8 +1224,10 @@ void insert_character(EditorBuffer *buffer, const char *utf8) { // Insere um car
     char *line = buffer->lines[buffer->current_line];
     int line_len = (int)strlen(line);
 
-    line = realloc(line, (size_t)(line_len + ch_len + 1));
-    if (!line) return;
+    char *new_line = realloc(line, (size_t)(line_len + ch_len + 1));
+    if (!new_line) return;
+
+    line = new_line;
     buffer->lines[buffer->current_line] = line;
 
     // Abrir espaço para o caractere multibyte

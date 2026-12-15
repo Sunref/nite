@@ -54,9 +54,21 @@ void handle_backspace(EditorBuffer *buffer, Selection *sel) { // Função para l
         char *prev_line = buffer->lines[buffer->current_line - 1];
         char *curr_line = buffer->lines[buffer->current_line];
 
-        int prev_len = strlen(prev_line); // Calcular o comprimento da linha anterior para determinar onde a linha atual deve ser concatenada.
-        prev_line = realloc(prev_line, prev_len + strlen(curr_line) + 1); // Realocar a linha anterior para ter espaço suficiente para concatenar a linha atual.
-        strcat(prev_line, curr_line); // Concatenar a linha atual ao final da linha anterior, garantindo que o conteúdo da linha atual seja adicionado corretamente à linha anterior sem sobrescrever o conteúdo existente.
+        size_t prev_len = strlen(prev_line);
+        size_t curr_len = strlen(curr_line);
+
+        char *new_prev_line = realloc(
+            prev_line,
+            prev_len + curr_len + 1
+        );
+
+        if (!new_prev_line) {
+            return;
+        }
+
+        prev_line = new_prev_line;
+
+        memcpy(prev_line + prev_len, curr_line, curr_len + 1);
 
         buffer->lines[buffer->current_line - 1] = prev_line; // Atualizar o ponteiro da linha anterior no buffer para a nova alocação resultante da concatenação.
         free(curr_line); // Liberar a memória da linha atual, já que seu conteúdo foi movido para a linha anterior e ela será removida do buffer.

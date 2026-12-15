@@ -79,13 +79,19 @@ def main():
     os.write(fd, b"n")              # descartar alterações
     pump(fd, 0.5)
 
+    # Espera o processo terminar com prazo em tempo real. Quando o NITE fecha,
+    # o pty também fecha e pump() retorna na hora; sem esta pausa o laço
+    # esgotava as tentativas em microssegundos (falso "travou", principalmente
+    # em builds mais lentos para encerrar, como o do AddressSanitizer).
     status = None
-    for _ in range(40):
+    deadline = time.time() + 10
+    while time.time() < deadline:
         done, st = os.waitpid(pid, os.WNOHANG)
         if done:
             status = st
             break
         pump(fd, 0.1)
+        time.sleep(0.05)
     if status is None:
         os.kill(pid, 9)
         os.waitpid(pid, 0)
