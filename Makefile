@@ -104,7 +104,7 @@ clean:
 
 # Remove build artifacts and any generated build directories
 distclean: clean
-	rm -rf $(BUILD_DIR) debug
+	rm -rf debug
 	@printf "Removed build and debug directories\n"
 
 # Convenience PHONY targets for clarity
