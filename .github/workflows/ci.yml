@@ -7,7 +7,6 @@ on:
 
 env:
   # O código usa ts_language_abi_version(), que existe a partir do tree-sitter 0.25.
-  # O pacote do Ubuntu é mais antigo.
   TREE_SITTER_VERSION: v0.25.10
 
 jobs:
@@ -24,7 +23,7 @@ jobs:
       - name: Instalar dependências
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential clang pkg-config libncurses-dev
+          sudo apt-get install -y build-essential clang pkg-config libncurses-dev python3-pip
 
       - name: Instalar tree-sitter ${{ env.TREE_SITTER_VERSION }}
         run: |
@@ -33,7 +32,6 @@ jobs:
           sudo make -C /tmp/tree-sitter install PREFIX=/usr/local
           sudo ldconfig
 
-      # Garante um build do zero, ignorando qualquer artefato versionado por engano.
       - name: Limpar artefatos antigos
         run: make distclean
 
@@ -45,19 +43,23 @@ jobs:
           ls -l build/nite
           ldd build/nite
 
-      - name: Teste de fumaça (abrir e sair)
+      - name: Teste de fumaça (cenários completos)
         run: python3 tests/smoke.py build/nite
 
-      - name: Testar o alvo install (em diretório temporário)
+      - name: Teste de redimensionamento
+        run: python3 tests/resize.py build/nite
+
+      - name: Testar o alvo install e uninstall
         run: |
           make install DESTDIR="$PWD/stage" PREFIX=/usr
           test -x stage/usr/bin/nite
+          make uninstall DESTDIR="$PWD/stage" PREFIX=/usr
 
   sanitizers:
     name: AddressSanitizer + UBSan
     runs-on: ubuntu-latest
     env:
-      ASAN_OPTIONS: detect_leaks=1
+      ASAN_OPTIONS: detect_leaks=1:symbolize=1
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
     steps:
       - uses: actions/checkout@v4
@@ -65,7 +67,7 @@ jobs:
       - name: Instalar dependências
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libncurses-dev
+          sudo apt-get install -y build-essential pkg-config libncurses-dev python3-pip
 
       - name: Instalar tree-sitter ${{ env.TREE_SITTER_VERSION }}
         run: |
@@ -74,7 +76,6 @@ jobs:
           sudo make -C /tmp/tree-sitter install PREFIX=/usr/local
           sudo ldconfig
 
-      # Evita falhas conhecidas do ASan com entropia alta de ASLR nos runners.
       - name: Ajustar ASLR para o ASan
         run: sudo sysctl vm.mmap_rnd_bits=28 || true
 
@@ -83,8 +84,11 @@ jobs:
           make distclean
           make CC="gcc -fsanitize=address,undefined -fno-omit-frame-pointer"
 
-      - name: Teste de fumaça com sanitizers
+      - name: Teste de fumaça com sanitizers (cenários completos)
         run: python3 tests/smoke.py build/nite
+
+      - name: Teste de redimensionamento com sanitizers
+        run: python3 tests/resize.py build/nite
 
   lint:
     name: Análise estática (cppcheck)
@@ -97,11 +101,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cppcheck
 
-      # Comece não-bloqueante.
-      # para o lint passar a falhar o CI.
       - name: Rodar cppcheck
-        continue-on-error: true
         run: |
-          cppcheck --enable=warning,style,performance \
+          cppcheck --enable=warning,style,performance,portability \
             --inline-suppr --error-exitcode=1 \
             -Iinclude src/

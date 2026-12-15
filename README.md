@@ -23,7 +23,7 @@ I chose nano as a reference because it represents the balance between simplicity
 - Integrated command line for executing editor actions without leaving the interface.
 - Syntax highlighting powered by **Tree-sitter**.
 - Text selection, copy, paste, undo and redo support.
-- Written in **C** for maximum performance.
+- Written in **C**.
 
 ![Interface](interface.png)
 

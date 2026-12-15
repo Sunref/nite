@@ -97,24 +97,18 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
     history_push(history, buffer); // Adicionar o estado inicial do buffer ao histórico, permitindo que o usuário possa desfazer até o estado inicial se desejar. Isso garante que o histórico tenha um ponto de partida para as operações de undo/redo, mesmo antes de qualquer ação de edição ser realizada.
     Selection sel = {0, 0, 0, 0, 0}; // Seleção inicializada como inativa, com as posições de início e fim definidas como 0.
     int scroll_top = 0; // Primeira linha lógica visível no topo da janela; persiste entre frames para scroll suave
+    int repaint = 0;
 
-    // Inicializar cores se disponível
+    // Pares 1-4 (PAIR_*) vêm de config.h via term_init_colors(); aqui só os de syntax highlighting.
+    // (Redefinir 1-3 aqui trocava as cores do menu depois da primeira sessão de edição.)
     if (has_colors()) {
-        start_color();
-        use_default_colors(); // Usar cores padrão do terminal
-        init_pair(1, COLOR_RED, -1);     // Vermelho
-        init_pair(2, COLOR_YELLOW, -1);  // Amarelo
-        init_pair(3, COLOR_WHITE, -1);   // Branco
-    }
-
-    // Inicializar cores para syntax highlighting
-    if (has_colors()) {
-        init_pair(5, COLOR_MAGENTA, -1);   // Keywords
-        init_pair(6, COLOR_CYAN, -1);      // Functions
-        init_pair(7, COLOR_GREEN, -1);     // Strings
-        init_pair(8, COLOR_RED, -1);    // Numbers
-        init_pair(9, COLOR_BLUE, -1);      // Comments
-        init_pair(10, COLOR_BLUE, -1);     // Types
+        int bg = term_default_bg();
+        init_pair(5, COLOR_MAGENTA, bg);   // Keywords
+        init_pair(6, COLOR_CYAN, bg);      // Functions
+        init_pair(7, COLOR_GREEN, bg);     // Strings
+        init_pair(8, COLOR_RED, bg);       // Numbers
+        init_pair(9, COLOR_BLUE, bg);      // Comments
+        init_pair(10, COLOR_BLUE, bg);     // Types
     }
 
     buffer->syntax = syntax_create(buffer->filename); // Tentar criar contexto de syntax baseado no nome do arquivo (extensão)
@@ -143,21 +137,47 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
         if (buffer->current_col > cur_len) buffer->current_col = cur_len;
 
         // Se modo está ativo, renderizar prompt e capturar entrada
-        if (command_line_active) {
+        if (command_line_active && !repaint) {
             // Mostrar buffer de comando na última linha
-            mvwhline(win, row - 1, 0, ' ', col);
+            int cmd_cursor_x = 2;
+            wmove(win, row - 1, 0);
+            wclrtoeol(win);
 
             // ">_" em vermelho
             if (has_colors()) {
-                wattron(win, COLOR_PAIR(1) | A_BOLD);
-                mvwprintw(win, row - 1, 0, ">_");
-                wattroff(win, COLOR_PAIR(1) | A_BOLD);
-                mvwprintw(win, row - 1, 2, "%s", cmdbuf);
+                wattron(win, COLOR_PAIR(PAIR_EXIT) | A_BOLD);
+                term_put(win, row - 1, 0, col, ">_");
+                wattroff(win, COLOR_PAIR(PAIR_EXIT) | A_BOLD);
+                // Mostra o final do comando se não couber na largura atual
+                {
+                    const char *shown = cmdbuf;
+                    int avail = col - 2 > 1 ? col - 2 : 1;
+                    int w = utf8_str_width(shown);
+                    while (w > avail && *shown) {
+                        w -= utf8_char_width(shown);
+                        shown += utf8_char_bytes(shown);
+                    }
+                    term_put(win, row - 1, 2, avail, shown);
+                    cmd_cursor_x = 2 + w;
+                    if (cmd_cursor_x > col - 1) cmd_cursor_x = col - 1;
+                }
             } else {
-                mvwprintw(win, row - 1, 0, ">_%s", cmdbuf); // Sem cores, apenas mostrar o prompt e o comando digitado
+                {
+                    const char *shown = cmdbuf;
+                    int avail = col - 2 > 1 ? col - 2 : 1;
+                    int w = utf8_str_width(shown);
+                    while (w > avail && *shown) {
+                        w -= utf8_char_width(shown);
+                        shown += utf8_char_bytes(shown);
+                    }
+                    term_put(win, row - 1, 0, col, ">_");
+                    term_put(win, row - 1, 2, avail, shown);
+                    cmd_cursor_x = 2 + w;
+                    if (cmd_cursor_x > col - 1) cmd_cursor_x = col - 1;
+                }
             }
 
-            wmove(win, row - 1, 2 + utf8_str_width(cmdbuf)); // Posicionar cursor após o comando digitado
+            wmove(win, row - 1, cmd_cursor_x); // Posicionar cursor após o comando digitado
             curs_set(1); // Mostrar cursor no modo de comando
             wrefresh(win); // Atualizar a janela para mostrar o prompt e o comando
 
@@ -185,8 +205,11 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
                 continue;
             }
 
-            if (term_is_resize(ch))
+            if (term_is_resize(ch)) {
+                term_handle_resize();
+                repaint = 1;
                 continue;
+            }
 
             // Detectar Alt+Espaço / Ctrl+Space para sair do modo comando
             if (ch == 0) {
@@ -264,11 +287,15 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
                                 destroy_dialog(name_dialog); // Destruir o dialog após obter a entrada do usuário
 
                                 if (!filename) {
-                                    // Se cancelou, encerra o programa
-                                    endwin();
-                                    printf("Save cancelled. Nite editor closed.\n");
-                                    history_destroy(history); // Libera histórico de undo/redo antes de encerrar
-                                    exit(0);
+                                    // Se cancelou o nome do arquivo, aborta o !q e volta para a edição
+                                    mvwhline(win, row - 1, 0, ' ', col);
+                                    mvwprintw(win, row - 1, 0, "Save cancelled.");
+                                    wrefresh(win);
+                                    napms(600);
+                                    command_line_active = 0;
+                                    cmdlen = 0;
+                                    cmdbuf[0] = '\0';
+                                    break;
                                 }
 
                                 final_filename = process_filename(filename); // Validar o nome do arquivo usando o sistema de validação, que verifica a extensão e retorna um nome válido ou NULL se for inválido
@@ -278,12 +305,14 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
                                     // Se falhou na validação, mostra erro e tenta novamente
                                     Dialog *error_dialog = create_dialog(8, 60, "Error");
                                     if (error_dialog) {
-                                        mvwprintw(error_dialog->win, 3, 2, "Unsupported file type!");
-                                        wrefresh(error_dialog->win);
-                                        dialog_wait_key(error_dialog);
+                                        dialog_message(error_dialog, "Unsupported file type!", NULL);
                                         destroy_dialog(error_dialog);
                                     }
                                 }
+                            }
+
+                            if (!final_filename) {
+                                continue;
                             }
 
                             // Dialog para diretório
@@ -291,43 +320,57 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
                             final_path = directory_dialog(dir_dialog, "."); // Dialog para escolher o diretório onde salvar o arquivo, começando no diretório atual (".")
                             destroy_dialog(dir_dialog);
 
-                            if (final_path) { // Se um diretório foi escolhido, criar o caminho completo para o arquivo
-                                char full_path[512]; // Buffer para armazenar o caminho completo do arquivo, combinando o diretório escolhido e o nome do arquivo validado
-                                snprintf(full_path, sizeof(full_path), "%s/%s", final_path, final_filename); // Criar o caminho completo do arquivo usando snprintf para garantir que não haja estouro de buffer, formatando a string como "diretório/nome_do_arquivo"
-
-                                // Verificar se arquivo já existe
-                                FILE *check_file = fopen(full_path, "r"); // Tentar abrir o arquivo para leitura para verificar se ele já existe no caminho especificado
-                                int file_exists = (check_file != NULL); // Se o arquivo foi aberto com sucesso, significa que ele existe, então a variável file_exists é definida como 1 (verdadeiro); caso contrário, é definida como 0 (falso)
-                                if (check_file) fclose(check_file); // Se o arquivo foi aberto, fechá-lo imediatamente, pois a verificação é apenas para existência
-
-                                int should_save = 1; // Flag para controlar se o arquivo deve ser salvo, inicialmente definida como 1 (verdadeiro), mas pode ser alterada para 0 (falso) se o usuário decidir não sobrescrever um arquivo existente
-                                if (file_exists) {
-                                    // Arquivo existe, perguntar se quer sobrescrever
-                                    Dialog *overwrite_dialog = create_dialog(8, 50, "File Exists");
-                                    int overwrite = confirm_dialog(overwrite_dialog, "File exists. Overwrite?");
-                                    destroy_dialog(overwrite_dialog);
-                                    // -1 (ESC/cancelar) e 0 (N/não) ambos significam não sobrescrever
-                                    should_save = (overwrite == 1);
-                                }
-
-                                if (should_save) { // Se o usuário confirmou que deseja salvar (seja porque o arquivo não existia ou porque ele escolheu sobrescrever), tentar salvar o arquivo usando a função save_file, passando o buffer do editor e o caminho completo do arquivo como argumentos. Se o salvamento for bem-sucedido, mostrar uma mensagem de sucesso e fechar o editor; caso contrário, mostrar uma mensagem de erro e fechar o editor.
-                                    if (save_file(buffer, full_path)) {
-                                        endwin();
-                                        printf("File saved successfully: %s\nNite editor closed.\n", full_path);
-                                    } else {
-                                        endwin();
-                                        printf("Error saving file. Nite editor closed.\n");
-                                    }
-                                } else {
-                                    endwin();
-                                    printf("Save cancelled. Nite editor closed.\n");
-                                }
-                                free(final_path); // Liberar a memória alocada para o caminho do diretório escolhido, já que não é mais necessário após o processo de salvamento
-                            } else {
-                                endwin();
-                                printf("Save cancelled. Nite editor closed.\n");
+                            if (!final_path) { // Se cancelou a escolha do diretório, volta para a edição
+                                free(final_filename);
+                                mvwhline(win, row - 1, 0, ' ', col);
+                                mvwprintw(win, row - 1, 0, "Save cancelled.");
+                                wrefresh(win);
+                                napms(600);
+                                command_line_active = 0;
+                                cmdlen = 0;
+                                cmdbuf[0] = '\0';
+                                continue;
                             }
 
+                            char full_path[512]; // Buffer para armazenar o caminho completo do arquivo, combinando o diretório escolhido e o nome do arquivo validado
+                            snprintf(full_path, sizeof(full_path), "%s/%s", final_path, final_filename); // Criar o caminho completo do arquivo usando snprintf para garantir que não haja estouro de buffer, formatando a string como "diretório/nome_do_arquivo"
+
+                            // Verificar se arquivo já existe
+                            FILE *check_file = fopen(full_path, "r"); // Tentar abrir o arquivo para leitura para verificar se ele já existe no caminho especificado
+                            int file_exists = (check_file != NULL); // Se o arquivo foi aberto com sucesso, significa que ele existe, então a variável file_exists é definida como 1 (verdadeiro); caso contrário, é definida como 0 (falso)
+                            if (check_file) fclose(check_file); // Se o arquivo foi aberto, fechá-lo imediatamente, pois a verificação é apenas para existência
+
+                            int should_save = 1; // Flag para controlar se o arquivo deve ser salvo, inicialmente definida como 1 (verdadeiro), mas pode ser alterada para 0 (falso) se o usuário decidir não sobrescrever um arquivo existente
+                            if (file_exists) {
+                                // Arquivo existe, perguntar se quer sobrescrever
+                                Dialog *overwrite_dialog = create_dialog(8, 50, "File Exists");
+                                int overwrite = confirm_dialog(overwrite_dialog, "File exists. Overwrite?");
+                                destroy_dialog(overwrite_dialog);
+                                // -1 (ESC/cancelar) e 0 (N/não) ambos significam não sobrescrever
+                                should_save = (overwrite == 1);
+                            }
+
+                            if (!should_save) { // Se cancelou a sobrescrita, volta para a edição
+                                free(final_path);
+                                free(final_filename);
+                                mvwhline(win, row - 1, 0, ' ', col);
+                                mvwprintw(win, row - 1, 0, "Save cancelled.");
+                                wrefresh(win);
+                                napms(600);
+                                command_line_active = 0;
+                                cmdlen = 0;
+                                cmdbuf[0] = '\0';
+                                continue;
+                            }
+
+                            if (save_file(buffer, full_path)) {
+                                endwin();
+                                printf("File saved successfully: %s\nNite editor closed.\n", full_path);
+                            } else {
+                                endwin();
+                                printf("Error saving file. Nite editor closed.\n");
+                            }
+                            free(final_path); // Liberar a memória alocada para o caminho do diretório escolhido, já que não é mais necessário após o processo de salvamento
                             free(final_filename); // Liberar a memória alocada para o nome do arquivo validado, já que não é mais necessário após o processo de salvamento
                         } else {
                             endwin();
@@ -360,10 +403,7 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
                             // Erro ao salvar
                             Dialog *error_dialog = create_dialog(8, 60, "Error");
                             if (error_dialog) {
-                                mvwprintw(error_dialog->win, 3, 2, "Error saving file!");
-                                mvwprintw(error_dialog->win, 4, 2, "Press any key to continue...");
-                                wrefresh(error_dialog->win);
-                                dialog_wait_key(error_dialog);
+                                dialog_message(error_dialog, "Error saving file!", "Press any key to continue...");
                                 destroy_dialog(error_dialog);
                             }
 
@@ -397,10 +437,7 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
                                 // Se falhou na validação, mostra erro e tenta novamente
                                 Dialog *error_dialog = create_dialog(8, 60, "Error");
                                 if (error_dialog) {
-                                    mvwprintw(error_dialog->win, 3, 2, "Unsupported file type!");
-                                    mvwprintw(error_dialog->win, 4, 2, "Press any key to try again...");
-                                    wrefresh(error_dialog->win);
-                                    dialog_wait_key(error_dialog);
+                                    dialog_message(error_dialog, "Unsupported file type!", "Press any key to try again...");
                                     destroy_dialog(error_dialog);
                                 }
                             }
@@ -512,17 +549,20 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
 
         // MODO NORMAL DO EDITOR
         // Limpar tela e mostrar conteúdo do arquivo
-        wclear(win);
+        // werase (e não wclear): wclear força repintar o terminal inteiro a cada tecla e faz a tela piscar
+        werase(win);
 
-        if (row < 5 || col < 10) {
-            mvwprintw(win, 0, 0, "Terminal too small");
+        if (row < 6 || col < 10) {
+            term_put(win, 0, 0, col, "Terminal too small");
             if (row > 1)
-                mvwprintw(win, 1, 0, "Resize to continue");
+                term_put(win, 1, 0, col, "Resize to continue");
             wrefresh(win);
             wint_t wch;
             int r = wget_wch(win, &wch);
-            if (r == KEY_CODE_YES && term_is_resize((int)wch))
+            if (r == KEY_CODE_YES && term_is_resize((int)wch)) {
+                term_handle_resize();
                 continue;
+            }
             if (r == OK && (int)wch == 0) {
                 command_line_active = 1;
                 cmdlen = 0;
@@ -531,14 +571,22 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
             continue;
         }
 
-        mvwprintw(win, 0, 0, "Editing: %.*s", col - 10,
-                  buffer->filename ? buffer->filename : "New File");
-        mvwprintw(win, 1, 0, "CTRL+Space: Cmd | %s: Save | %s: Quit", CMD_SAVE, CMD_EXIT);
+        {
+            char title[1100];
+            snprintf(title, sizeof(title), "Editing: %s", buffer->filename ? buffer->filename : "New File");
+            term_put(win, 0, 0, col, title);
+        }
+        term_put(win, 1, 0, col, "CTRL+Space: Cmd | " CMD_SAVE ": Save | " CMD_EXIT ": Quit");
 
-        // Scroll inteligente: manter cursor visível com margem de contexto (scrolloff)
-        int scrolloff = 5; // Linhas de contexto acima/abaixo do cursor
-        int visible_lines = (row - 5) - 3; // Altura útil da área de conteúdo em linhas de tela
+        // Área de texto: linhas 3 .. row-3 (a última linha, row-1, é o prompt de comando).
+        // O MESMO limite vale para o scroll e para o desenho; antes o scroll achava que cabiam
+        // row-4 linhas e o desenho parava em row-8, então o cursor podia sair da área visível.
+        int text_top = 3;
+        int max_screen_line = row - 2;  // primeira linha de tela que NÃO é texto
+        int visible_lines = max_screen_line - text_top;
         if (visible_lines < 1) visible_lines = 1;
+        int scrolloff = (visible_lines - 1) / 2;
+        if (scrolloff > 5) scrolloff = 5;
 
         // Scroll para cima: cursor acima da margem superior
         if (buffer->current_line < scroll_top + scrolloff) {
@@ -554,15 +602,46 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
 
         // Mostrar linhas do arquivo numeradas e com quebra de linha
 
-        // Calcular largura necessária para números de linha (max 4 dígitos)
-        int line_num_width = 4;
+        // Largura dos números de linha cresce com o tamanho do arquivo (mínimo 3 dígitos + espaço)
+        int num_digits = 3;
+        for (int n = buffer->num_lines; n >= 1000; n /= 10) num_digits++;
+        int line_num_width = num_digits + 1;
 
         // Calcular largura disponível para o conteúdo
         int content_width = col - line_num_width - 2;
         if (content_width <= 0) content_width = 1;
 
-        int screen_line = 3;  // Linha inicial
-        int max_screen_line = row - 5;  // Linha máxima disponível
+        if (scroll_top > buffer->current_line) scroll_top = buffer->current_line;
+        if (scroll_top < 0) scroll_top = 0;
+        for (;;) {
+            int used = utf8_byte_to_col(buffer->lines[buffer->current_line], buffer->current_col) / content_width + 1;
+            for (int i = scroll_top; i < buffer->current_line; i++) {
+                int v = (utf8_str_width(buffer->lines[i]) + content_width - 1) / content_width;
+                used += v > 0 ? v : 1;
+            }
+            if (used <= visible_lines || scroll_top >= buffer->current_line) break;
+            scroll_top++;
+        }
+        while (scroll_top > 0) {
+            int total = 0;
+            for (int i = scroll_top - 1; i < buffer->num_lines && total <= visible_lines; i++) {
+                int v = (utf8_str_width(buffer->lines[i]) + content_width - 1) / content_width;
+                total += v > 0 ? v : 1;
+            }
+            if (total > visible_lines) break;
+            scroll_top--;
+        }
+
+        // Terminal minúsculo: se a própria linha do cursor tem mais linhas visuais do que cabem,
+        // pula as primeiras para o cursor continuar visível.
+        int skip_wraps = 0;
+        {
+            int cur_wrap = utf8_byte_to_col(buffer->lines[buffer->current_line], buffer->current_col) / content_width;
+            if (scroll_top == buffer->current_line && cur_wrap >= visible_lines)
+                skip_wraps = cur_wrap - visible_lines + 1;
+        }
+
+        int screen_line = text_top;  // Linha inicial
 
         for (int i = scroll_top; i < buffer->num_lines && screen_line < max_screen_line; i++) { // Iterar sobre as linhas do buffer a partir da linha de exibição calculada, garantindo que não ultrapasse o número máximo de linhas que podem ser exibidas na tela
             int line_number = i + 1;
@@ -575,32 +654,32 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
             int visual_lines = (line_disp + content_width - 1) / content_width;
             if (visual_lines == 0) visual_lines = 1;  // Linhas vazias ocupam 1 linha visual
 
-            for (int wrap_line = 0; wrap_line < visual_lines && screen_line < max_screen_line; wrap_line++) {
+            for (int wrap_line = (i == scroll_top ? skip_wraps : 0); wrap_line < visual_lines && screen_line < max_screen_line; wrap_line++) {
                 // Desenhar número da linha apenas na primeira linha visual em caso de quebra
                 if (wrap_line == 0) {
                     if (has_colors()) {
                         if (is_current_line) {
-                            wattron(win, COLOR_PAIR(2) | A_BOLD); // Amarelo + negrito
+                            wattron(win, COLOR_PAIR(PAIR_NEW) | A_BOLD); // Amarelo + negrito
                         } else {
-                            wattron(win, COLOR_PAIR(3)); // Branco normal
+                            wattron(win, COLOR_PAIR(PAIR_HELP)); // Branco normal
                         }
                     } else if (is_current_line) {
                         wattron(win, A_BOLD);
                     }
 
-                    mvwprintw(win, screen_line, 0, "%3d ", line_number);
+                    mvwprintw(win, screen_line, 0, "%*d ", num_digits, line_number);
 
                     if (has_colors()) {
                         if (is_current_line) {
-                            wattroff(win, COLOR_PAIR(2) | A_BOLD);
+                            wattroff(win, COLOR_PAIR(PAIR_NEW) | A_BOLD);
                         } else {
-                            wattroff(win, COLOR_PAIR(3));
+                            wattroff(win, COLOR_PAIR(PAIR_HELP));
                         }
                     } else if (is_current_line) {
                         wattroff(win, A_BOLD);
                     }
                 } else {
-                    mvwprintw(win, screen_line, 0, "    ");
+                    mvwprintw(win, screen_line, 0, "%*s", line_num_width, "");
                 }
 
                 int start_pos = utf8_col_to_byte(line_content, wrap_line * content_width);
@@ -670,7 +749,7 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
         }
 
         // Posicionar cursor calculando linha inicial e considerando linhas com quebras;
-        int cursor_visual_line = 3;  // Começar na linha 3
+        int cursor_visual_line = text_top;  // Começar na primeira linha de texto
 
         for (int i = scroll_top; i < buffer->current_line && cursor_visual_line < max_screen_line; i++) {
             int line_disp = utf8_str_width(buffer->lines[i]);
@@ -680,14 +759,24 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
         }
 
         int cursor_disp_col = utf8_byte_to_col(buffer->lines[buffer->current_line], buffer->current_col);
-        int wrap_offset = cursor_disp_col / content_width;
+        int wrap_offset = cursor_disp_col / content_width - skip_wraps;
         cursor_visual_line += wrap_offset;
+        if (cursor_visual_line >= max_screen_line) cursor_visual_line = max_screen_line - 1;
+        if (cursor_visual_line < text_top) cursor_visual_line = text_top;
 
         int cursor_x_in_wrap = cursor_disp_col % content_width;
         int cursor_x_on_screen = cursor_x_in_wrap + line_num_width + 1;
 
         wmove(win, cursor_visual_line, cursor_x_on_screen);
         curs_set(1);
+
+        if (repaint) {
+            // Redesenho após resize no modo comando: o laço seguinte desenha o prompt e
+            // faz UM único refresh (antes eram dois, o que piscava).
+            wnoutrefresh(win);
+            repaint = 0;
+            continue;
+        }
         wrefresh(win);
 
         /* Wide-character input via ncursesw */
@@ -714,8 +803,10 @@ void enter_editor_mode(EditorBuffer *buffer, WINDOW *win) { // Função principa
             continue;
         }
 
-        if (term_is_resize(ch))
+        if (term_is_resize(ch)) {
+            term_handle_resize();
             continue;
+        }
 
         // Detectar Alt+Espaço / Ctrl+Space no modo normal
         if (ch == 0) {
@@ -964,17 +1055,20 @@ void read_only(EditorBuffer *buffer, WINDOW *win) {
 
 	render:
 		term_update_size(win, &row, &col);
-		int line_num_width = 4;
+		int num_digits = 3;
+		for (int n = buffer->num_lines; n >= 1000; n /= 10) num_digits++;
+		int line_num_width = num_digits + 1;
 		int content_width = col - line_num_width - 2;
 		if (content_width <= 0) content_width = 1;
 		int max_screen_line = row - 3;
 		if (max_screen_line < 4) max_screen_line = row > 1 ? row - 1 : 1;
 
-		wclear(win);
-		mvwprintw(win, 0, 0, "Reading %.*s [READ ONLY]",
-		          col > 20 ? col - 14 : col, buffer->filename ? buffer->filename : "No file");
+		werase(win);
+		char head[1100];
+		snprintf(head, sizeof(head), "Reading %s [READ ONLY]", buffer->filename ? buffer->filename : "No file");
+		term_put(win, 0, 0, col, head);
 		if (row > 1)
-			mvwprintw(win, 1, 0, "%.*s", col, "Arrows: Scroll | CTRL+Space: Cmd | !q: quit");
+			term_put(win, 1, 0, col, "Arrows: Scroll | CTRL+Space: Cmd | " CMD_EXIT ": quit");
 
 		int screen_line = row > 3 ? 3 : (row > 1 ? 1 : 0);
 
@@ -986,9 +1080,9 @@ void read_only(EditorBuffer *buffer, WINDOW *win) {
 
 			for (int wrap = 0; wrap < visual_lines && screen_line < max_screen_line; wrap++) {
 				if (wrap == 0)
-					mvwprintw(win, screen_line, 0, "%3d ", i + 1);
+					mvwprintw(win, screen_line, 0, "%*d ", num_digits, i + 1);
 				else
-					mvwprintw(win, screen_line, 0, "    ");
+					mvwprintw(win, screen_line, 0, "%*s", line_num_width, "");
 
 				int start_pos = utf8_col_to_byte(line_content, wrap * content_width);
 				int end_pos = utf8_col_to_byte(line_content, (wrap + 1) * content_width);
@@ -1005,12 +1099,23 @@ void read_only(EditorBuffer *buffer, WINDOW *win) {
 
 		if (row >= 1) {
 			if (command_line_active) {
-				mvwhline(win, row - 1, 0, ' ', col);
-				wattron(win, COLOR_PAIR(1) | A_BOLD);
-				mvwprintw(win, row - 1, 0, ">_ ");
-				wattroff(win, COLOR_PAIR(1) | A_BOLD);
-				mvwprintw(win, row - 1, 2, "%.*s", col > 2 ? col - 2 : 0, cmdbuf);
-				wmove(win, row - 1, 2 + utf8_str_width(cmdbuf));
+				wmove(win, row - 1, 0);
+				wclrtoeol(win);
+				wattron(win, COLOR_PAIR(PAIR_EXIT) | A_BOLD);
+				term_put(win, row - 1, 0, col, ">_");
+				wattroff(win, COLOR_PAIR(PAIR_EXIT) | A_BOLD);
+				{
+					const char *shown = cmdbuf;
+					int avail = col - 2 > 1 ? col - 2 : 1;
+					int w = utf8_str_width(shown);
+					while (w > avail && *shown) {
+						w -= utf8_char_width(shown);
+						shown += utf8_char_bytes(shown);
+					}
+					term_put(win, row - 1, 2, avail, shown);
+					int cx = 2 + w;
+					wmove(win, row - 1, cx > col - 1 ? col - 1 : cx);
+				}
 				curs_set(1);
 			} else {
 				mvwprintw(win, row - 1, 0, "Line %d/%d", display_start + 1, buffer->num_lines);
@@ -1044,8 +1149,10 @@ void read_only(EditorBuffer *buffer, WINDOW *win) {
 			goto render;
 		}
 
-		if (term_is_resize(ch))
+		if (term_is_resize(ch)) {
+			term_handle_resize();
 			goto render;
+		}
 
 		if (ch == 0) {
 			command_line_active = !command_line_active;

@@ -33,16 +33,12 @@ int main(void) {
     raw();
     noecho();
     keypad(stdscr, TRUE);
-    start_color();
-    use_default_colors();
+    term_init_colors();
 
     atexit(cleanup_ncurses);
     signal(SIGINT, handle_sigint);
-
-    init_pair(1, COLOR_BLUE, -1);
-    init_pair(2, COLOR_YELLOW, -1);
-    init_pair(3, COLOR_RED, -1);
-    init_pair(4, COLOR_WHITE, -1);
+    signal(SIGTERM, handle_sigint);
+    signal(SIGHUP, handle_sigint);
 
     char status_msg[128] = "";
 

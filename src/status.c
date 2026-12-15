@@ -11,22 +11,33 @@
 #include "../include/term.h"
 #include "../include/menu.h"
 #include <ncurses.h>
+#include <stdio.h>
 #include <string.h>
 #include <stddef.h>
 #include <wctype.h>
 #include <wchar.h>
 
+/* Última mensagem de status, para redesenhar após redimensionar o terminal. */
+static char last_status[256] = "";
+
 void show_status(WINDOW *win, const char *msg) {
+
+    if (!win)
+        return;
+
+    if (msg != last_status)
+        snprintf(last_status, sizeof(last_status), "%s", msg ? msg : "");
 
     int row, col;
     term_update_size(win, &row, &col);
 
-    if (row < 2 || !win)
+    if (row < 2)
         return;
 
-    mvwprintw(win, row - 2, 0, "%.*s", col, msg ? msg : "");
+    wmove(win, row - 2, 0);
     wclrtoeol(win);
-    wrefresh(win);
+    term_put(win, row - 2, 0, col, last_status);
+    wnoutrefresh(win);
 }
 
 static void draw_input_line(WINDOW *win, int row, int col, const char *input) {
@@ -34,14 +45,31 @@ static void draw_input_line(WINDOW *win, int row, int col, const char *input) {
     int help_x = col - help_len;
     if (help_x < 0) help_x = 0;
 
-    mvwhline(win, row - 1, 0, ' ', col);
-    mvwprintw(win, row - 1, 0, ">_ ");
-    mvwprintw(win, row - 1, 2, "%.*s", col > 3 ? col - 3 : 0, input ? input : "");
+    if (!input) input = "";
 
-    if (help_x > 2 + utf8_str_width(input ? input : ""))
-        mvwprintw(win, row - 1, help_x, CMD_HELP);
+    wmove(win, row - 1, 0);
+    wclrtoeol(win);
+    term_put(win, row - 1, 0, col, ">_");
 
-    wmove(win, row - 1, 2 + utf8_str_width(input ? input : ""));
+    /* Se o texto não cabe, mostra o final (onde está o cursor). */
+    int avail = col - 2;
+    if (avail < 1) avail = 1;
+    int skip = 0;
+    int width = utf8_str_width(input);
+    while (width > avail && input[skip]) {
+        int n = utf8_char_bytes(input + skip);
+        if (n <= 0) break;
+        width -= utf8_char_width(input + skip);
+        skip += n;
+    }
+    term_put(win, row - 1, 2, avail, input + skip);
+
+    if (help_x > 2 + width)
+        term_put(win, row - 1, help_x, help_len, CMD_HELP);
+
+    int cx = 2 + width;
+    if (cx > col - 1) cx = col - 1;
+    wmove(win, row - 1, cx);
 }
 
 void get_user_input(WINDOW *win, char *input, size_t input_size) {
@@ -93,7 +121,9 @@ void get_user_input(WINDOW *win, char *input, size_t input_size) {
 
         if (term_is_resize(ch)) {
             /* Redesenha a tela inicial, o status e o prompt com o texto digitado até agora */
+            term_handle_resize();
             draw_centered_screen(win);
+            show_status(win, last_status);
             continue;
         }
 

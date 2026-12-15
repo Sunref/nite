@@ -67,9 +67,9 @@ static void dialog_draw_chrome(Dialog *dialog) {
     werase(dialog->win);
     box(dialog->win, 0, 0);
     if (dialog->title[0] != '\0' && dialog->width > 6) {
-        int room = dialog->width - 4;
-        mvwprintw(dialog->win, 0, 2, " %.*s ",
-                  room > 2 ? room - 2 : room, dialog->title);
+        char t[160];
+        snprintf(t, sizeof(t), " %s ", dialog->title);
+        term_put(dialog->win, 0, 2, dialog->width - 4, t);
     }
 }
 
@@ -145,8 +145,7 @@ void dialog_handle_resize(Dialog *dialog) {
      */
     term_handle_resize();
     dialog_apply_geometry(dialog);
-    if (dialog->win)
-        wrefresh(dialog->win);
+    /* Sem wrefresh aqui: todos os chamadores redesenham o conteúdo e fazem um único refresh. */
 }
 
 Dialog *create_dialog(int height, int width, const char *title) {
@@ -190,7 +189,29 @@ void dialog_wait_key(Dialog *dialog) {
     int ch;
     do {
         ch = dialog_getch(dialog);
+        if (ch == KEY_RESIZE && dialog->win)
+            wrefresh(dialog->win);
     } while (ch == KEY_RESIZE && dialog->win);
+}
+
+/* Mostra até duas linhas de mensagem e espera uma tecla; redesenha o texto ao redimensionar. */
+void dialog_message(Dialog *dialog, const char *line1, const char *line2) {
+    if (!dialog || !dialog->win) return;
+
+    for (;;) {
+        dialog_draw_chrome(dialog);
+        dialog_clear_interior(dialog);
+
+        int y = dialog->height >= 6 ? 3 : 1;
+        if (line1) term_put(dialog->win, y, 2, dialog->width - 4, line1);
+        if (line2 && y + 1 < dialog->height - 1)
+            term_put(dialog->win, y + 1, 2, dialog->width - 4, line2);
+        wrefresh(dialog->win);
+
+        int ch = dialog_getch(dialog);
+        if (ch == KEY_RESIZE && dialog->win) continue;
+        break;
+    }
 }
 
 /* Lê uma tecla do diálogo. Em KEY_RESIZE, a janela é reajustada
@@ -343,33 +364,39 @@ char *file_browser_dialog(Dialog *dialog, const char *start_path) {
         dialog_draw_chrome(dialog);
         dialog_clear_interior(dialog);
 
-        mvwprintw(dialog->win, 1, 2, "Current: %.*s",
-                  dialog->width - 12, current_path);
-        mvwprintw(dialog->win, 3, 2, "Select file:");
-
-        int max_display = dialog->height - 8;
+        {
+            char cur[600];
+            snprintf(cur, sizeof(cur), "Current: %s", current_path);
+            term_put(dialog->win, 1, 2, dialog->width - 4, cur);
+        }
+        int compact = dialog->height < 9;
+        int list_top = compact ? 2 : 5;
+        int max_display = compact ? dialog->height - 3 : dialog->height - 8;
         if (max_display < 1) max_display = 1;
+        if (selected >= scroll_offset + max_display)
+            scroll_offset = selected - max_display + 1;
+        if (!compact)
+            term_put(dialog->win, 3, 2, dialog->width - 4, "Select file:");
 
         for (int i = 0; i < max_display && (scroll_offset + i) < num_entries; i++) {
             int index = scroll_offset + i;
 
             if (index == selected) wattron(dialog->win, A_REVERSE);
 
-            if (is_dir[index]) {
-                mvwprintw(dialog->win, 5 + i, 2, " [%.*s] ",
-                          dialog->width - 8, entries[index]);
-            } else {
-                mvwprintw(dialog->win, 5 + i, 2, "  %.*s  ",
-                          dialog->width - 8, entries[index]);
-            }
+            char label[300];
+            if (is_dir[index])
+                snprintf(label, sizeof(label), " [%s] ", entries[index]);
+            else
+                snprintf(label, sizeof(label), "  %s  ", entries[index]);
+            term_put(dialog->win, list_top + i, 2, dialog->width - 4, label);
 
             if (index == selected) wattroff(dialog->win, A_REVERSE);
         }
 
-        mvwprintw(dialog->win, dialog->height - 3, 2, "%.*s",
-                  dialog->width - 4, "Arrows: Navigate  Enter: Open/Select");
-        mvwprintw(dialog->win, dialog->height - 2, 2, "%.*s",
-                  dialog->width - 4, "ESC: Cancel");
+        if (!compact) {
+            term_put(dialog->win, dialog->height - 3, 2, dialog->width - 4, "Arrows: Navigate  Enter: Open/Select");
+            term_put(dialog->win, dialog->height - 2, 2, dialog->width - 4, "ESC: Cancel");
+        }
 
         wrefresh(dialog->win);
 
@@ -460,11 +487,22 @@ char *filename_dialog(Dialog *dialog, const char *current_name) {
         dialog_draw_chrome(dialog);
         dialog_clear_interior(dialog);
 
-        mvwprintw(dialog->win, 2, 2, "Filename:");
-        mvwprintw(dialog->win, 4, 2, "%.*s", dialog->width - 4, filename);
-        mvwprintw(dialog->win, dialog->height - 3, 2, "%.*s",
-                  dialog->width - 4, "Enter: Confirm  ESC: Cancel");
-        wmove(dialog->win, 4, 2 + utf8_str_width(filename));
+        term_put(dialog->win, 2, 2, dialog->width - 4, "Filename:");
+        {
+            /* Se o nome não cabe, mostra o final (onde o cursor está). */
+            const char *shown = filename;
+            int avail = dialog->width - 4 > 1 ? dialog->width - 4 : 1;
+            int w = utf8_str_width(shown);
+            while (w > avail && *shown) {
+                w -= utf8_char_width(shown);
+                shown += utf8_char_bytes(shown);
+            }
+            term_put(dialog->win, 4, 2, avail, shown);
+            term_put(dialog->win, dialog->height - 3, 2, dialog->width - 4, "Enter: Confirm  ESC: Cancel");
+            int cursor_x = 2 + w;
+            if (cursor_x > dialog->width - 2) cursor_x = dialog->width - 2;
+            wmove(dialog->win, 4, cursor_x);
+        }
         wrefresh(dialog->win);
 
         int ch = 0;
@@ -516,9 +554,7 @@ char *filename_dialog(Dialog *dialog, const char *current_name) {
         if (dialog->win) {
             dialog_draw_chrome(dialog);
             dialog_clear_interior(dialog);
-            mvwprintw(dialog->win,
-                      dialog->height > 5 ? dialog->height - 5 : 1, 2,
-                      "%.*s", dialog->width - 4, "Error: Unsupported file type!");
+            term_put(dialog->win, dialog->height > 5 ? dialog->height - 5 : 1, 2, dialog->width - 4, "Error: Unsupported file type!");
             wrefresh(dialog->win);
             napms(1000);
         }
@@ -574,27 +610,35 @@ char *directory_dialog(Dialog *dialog, const char *current_path) {
         dialog_draw_chrome(dialog);
         dialog_clear_interior(dialog);
 
-        mvwprintw(dialog->win, 1, 2, "Current: %.*s",
-                  dialog->width - 12, selected_path);
-        mvwprintw(dialog->win, 3, 2, "Select directory:");
-
-        int max_display = dialog->height - 8;
+        {
+            char cur[600];
+            snprintf(cur, sizeof(cur), "Current: %s", selected_path);
+            term_put(dialog->win, 1, 2, dialog->width - 4, cur);
+        }
+        int compact = dialog->height < 9;
+        int list_top = compact ? 2 : 5;
+        int max_display = compact ? dialog->height - 3 : dialog->height - 8;
         if (max_display < 1) max_display = 1;
+        if (selected >= scroll_offset + max_display)
+            scroll_offset = selected - max_display + 1;
+        if (!compact)
+            term_put(dialog->win, 3, 2, dialog->width - 4, "Select directory:");
 
         for (int i = 0; i < num_dirs && i < max_display; i++) {
             int display_index = scroll_offset + i;
             if (display_index >= num_dirs) break;
 
             if (display_index == selected) wattron(dialog->win, A_REVERSE);
-            mvwprintw(dialog->win, 5 + i, 2, " [%.*s] ",
-                      dialog->width - 8, dirs[display_index]);
+            char label[300];
+            snprintf(label, sizeof(label), " [%s] ", dirs[display_index]);
+            term_put(dialog->win, list_top + i, 2, dialog->width - 4, label);
             if (display_index == selected) wattroff(dialog->win, A_REVERSE);
         }
 
-        mvwprintw(dialog->win, dialog->height - 3, 2, "%.*s",
-                  dialog->width - 4, "Arrows: Navigate  Enter: Open");
-        mvwprintw(dialog->win, dialog->height - 2, 2, "%.*s",
-                  dialog->width - 4, "S: Save on current path  ESC: Cancel");
+        if (!compact) {
+            term_put(dialog->win, dialog->height - 3, 2, dialog->width - 4, "Arrows: Navigate  Enter: Open");
+            term_put(dialog->win, dialog->height - 2, 2, dialog->width - 4, "S: Save on current path  ESC: Cancel");
+        }
 
         wrefresh(dialog->win);
 
@@ -665,10 +709,8 @@ int confirm_dialog(Dialog *dialog, const char *message) {
         if (opt_y >= dialog->height - 1) opt_y = dialog->height - 2;
         if (opt_y < 1) opt_y = 1;
 
-        mvwprintw(dialog->win, msg_y, 2, "%.*s",
-                  dialog->width - 4, message ? message : "");
-        mvwprintw(dialog->win, opt_y, 2, "%.*s",
-                  dialog->width - 4, "[Y/Enter] Yes  [N/n] No  [ESC] Cancel");
+        term_put(dialog->win, msg_y, 2, dialog->width - 4, message ? message : "");
+        term_put(dialog->win, opt_y, 2, dialog->width - 4, "[Y/Enter] Yes  [N/n] No  [ESC] Cancel");
         wrefresh(dialog->win);
 
         int ch = dialog_getch(dialog);
@@ -695,10 +737,8 @@ bool mode_dialog(Dialog *dialog, const char *message) {
         if (opt_y >= dialog->height - 1) opt_y = dialog->height - 2;
         if (opt_y < 1) opt_y = 1;
 
-        mvwprintw(dialog->win, msg_y, 2, "%.*s",
-                  dialog->width - 4, message ? message : "");
-        mvwprintw(dialog->win, opt_y, 2, "%.*s",
-                  dialog->width - 4, "[Y/Enter] Enable  [N/n] Disable");
+        term_put(dialog->win, msg_y, 2, dialog->width - 4, message ? message : "");
+        term_put(dialog->win, opt_y, 2, dialog->width - 4, "[Y/Enter] Enable  [N/n] Disable");
         wrefresh(dialog->win);
 
         int ch = dialog_getch(dialog);

@@ -4,7 +4,7 @@
 // Informações do editor
 #define TITLE "NITE"
 #define SUBTITLE "NANO-INSPIRED TEXT EDITOR"
-#define VERSION "ver. 1.6.1"
+#define VERSION "ver. 1.8.2"
 #define AUTHOR "by Fernanda M."
 
 // Cores

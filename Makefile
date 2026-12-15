@@ -33,9 +33,16 @@ OBJS := $(patsubst src/%.c,$(OBJDIR)/%.o,$(SRC))
 BUILD_DIR := build
 BUILD_BIN := $(BUILD_DIR)/$(NAME)
 
+# Impressão digital de tudo que muda o resultado da compilação: compilador, flags e TODOS os
+# headers (inclui include/config.h). O nome do arquivo de stamp muda junto com ela, então
+# qualquer alteração (versão, cores, comandos, flags) recompila os objetos, mesmo que os
+# timestamps dos .o estejam "mais novos" (ex.: .o restaurados por checkout/rebase/unzip).
+BUILD_ID := $(shell { echo '$(CC) $(CFLAGS)'; cat include/*.h; } | cksum | cut -d' ' -f1)
+STAMP    := $(BUILD_DIR)/.stamp-$(BUILD_ID)
+
 GRAMMARS := $(wildcard grammars/*.so)
 
-.PHONY: all build install uninstall clean distclean
+.PHONY: all build install uninstall clean distclean rebuild
 
 all: build
 
@@ -45,13 +52,16 @@ build: $(BUILD_BIN)
 $(OBJDIR):
 	mkdir -p $(OBJDIR)
 
-# Compile each source file to object in $(OBJDIR)
-$(OBJDIR)/%.o: src/%.c | $(OBJDIR)
-	$(CC) $(CFLAGS) -c $< -o $@
+# Cria o stamp da configuração atual (e remove os antigos)
+# (sem depender do alvo $(BUILD_DIR): "build" também é um alvo .PHONY e geraria dependência circular)
+$(STAMP):
+	@mkdir -p $(BUILD_DIR)
+	@rm -f $(BUILD_DIR)/.stamp-*
+	@touch $@
 
-# Ensure build directory exists
-$(BUILD_DIR):
-	mkdir -p $(BUILD_DIR)
+# Compile each source file to object in $(OBJDIR)
+$(OBJDIR)/%.o: src/%.c $(STAMP) | $(OBJDIR)
+	$(CC) $(CFLAGS) -c $< -o $@
 
 # Link final binary
 $(BUILD_BIN): $(OBJS)
@@ -89,7 +99,7 @@ uninstall:
 # Remove build artifacts produced by this Makefile
 clean:
 	rm -rf $(OBJDIR)
-	rm -f $(BUILD_BIN)
+	rm -f $(BUILD_BIN) $(BUILD_DIR)/.stamp-*
 	@printf "Cleaned build artifacts\n"
 
 # Remove build artifacts and any generated build directories

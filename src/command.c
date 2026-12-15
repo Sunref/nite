@@ -11,6 +11,7 @@
 #include "../include/config.h"
 #include "../include/editor.h"
 #include "../include/dialog.h"
+#include "../include/term.h"
 #include <ncurses.h>
 #include <string.h>
 #include <stdio.h>
@@ -122,28 +123,26 @@ int process_command(const char *cmd, char *status_msg, size_t msg_size, WINDOW *
 
     if (strcmp(cmd, CMD_HELP) == 0) {
         int row, col;
-        getmaxyx(win, row, col);
-        (void)col;
-        // Texto inicia na linha `row - 2`, coluna 0
-        mvwprintw(win, row - 2, 0, "Available commands: ");
-        // !o em azul
-        wattron(win, COLOR_PAIR(3));
-        wprintw(win, "%s ", CMD_OPEN);
-        wattroff(win, COLOR_PAIR(3));
-        // !n em amarelo
-        wattron(win, COLOR_PAIR(2));
-        wprintw(win, "%s ", CMD_NEW);
-        wattroff(win, COLOR_PAIR(2));
-        // !q em vermelho
-        wattron(win, COLOR_PAIR(1));
-        wprintw(win, "%s ", CMD_EXIT);
-        wattroff(win, COLOR_PAIR(1));
-        // !help sem cor (padrão do terminal)
-        wprintw(win, "%s", CMD_HELP);
-        // Limpa o resto da linha atual na janela
-        wclrtoeol(win);
-        // Força atualização da janela para mostrar o texto ao usuário
-        wrefresh(win);
+        term_update_size(win, &row, &col);
+        if (row >= 2) {
+            // Texto inicia na linha `row - 2`, coluna 0; term_put corta na largura (sem quebra de linha)
+            int x = 0;
+            wmove(win, row - 2, 0);
+            wclrtoeol(win);
+            x += term_put(win, row - 2, x, col - x, "Available commands: ");
+            // mesmas cores do menu inicial (definidas em config.h)
+            wattron(win, COLOR_PAIR(PAIR_OPEN));
+            x += term_put(win, row - 2, x, col - x, CMD_OPEN " ");
+            wattroff(win, COLOR_PAIR(PAIR_OPEN));
+            wattron(win, COLOR_PAIR(PAIR_NEW));
+            x += term_put(win, row - 2, x, col - x, CMD_NEW " ");
+            wattroff(win, COLOR_PAIR(PAIR_NEW));
+            wattron(win, COLOR_PAIR(PAIR_EXIT));
+            x += term_put(win, row - 2, x, col - x, CMD_EXIT " ");
+            wattroff(win, COLOR_PAIR(PAIR_EXIT));
+            term_put(win, row - 2, x, col - x, CMD_HELP);
+            wnoutrefresh(win);
+        }
         // Limpa a mensagem de status
         strcpy(status_msg, "");
 
@@ -155,8 +154,7 @@ int process_command(const char *cmd, char *status_msg, size_t msg_size, WINDOW *
         }
 
         read_only(help_buffer, win); // Exibe o conteúdo do arquivo de ajuda em modo somente leitura
-        clear(); // Limpa a tela antes de exibir o conteúdo do arquivo
-        refresh(); // Atualiza a tela para mostrar o conteúdo do arquivo
+        erase(); // O laço principal redesenha a tela (erase + diff, sem forçar repintura total)
         free_editor_buffer(help_buffer); // Libera a memória alocada para o buffer de ajuda
         strcpy(status_msg, ""); // Limpa a mensagem de status
         return 0;
@@ -190,9 +188,7 @@ int process_command(const char *cmd, char *status_msg, size_t msg_size, WINDOW *
         if (!processed_filename) {
             Dialog *error_dialog = create_dialog(8, 60, "Error");
             if (error_dialog) {
-                mvwprintw(error_dialog->win, 3, 2, "Unsupported file type!");
-                wrefresh(error_dialog->win);
-                dialog_wait_key(error_dialog);
+                dialog_message(error_dialog, "Unsupported file type!", NULL);
                 destroy_dialog(error_dialog);
             }
             snprintf(status_msg, msg_size, "Invalid file type.");
@@ -207,9 +203,9 @@ int process_command(const char *cmd, char *status_msg, size_t msg_size, WINDOW *
         if (!buffer) {
             Dialog *error_dialog = create_dialog(8, 60, "Error");
             if (error_dialog) {
-                mvwprintw(error_dialog->win, 3, 2, "Could not load file: %s", final_path);
-                wrefresh(error_dialog->win);
-                dialog_wait_key(error_dialog);
+                char msg[600];
+                snprintf(msg, sizeof(msg), "Could not load file: %s", final_path);
+                dialog_message(error_dialog, msg, NULL);
                 destroy_dialog(error_dialog);
             }
             snprintf(status_msg, msg_size, "Error loading file!");
@@ -230,8 +226,7 @@ int process_command(const char *cmd, char *status_msg, size_t msg_size, WINDOW *
             read_only(buffer, win);
         }
 
-        clear(); // Limpa a tela antes de exibir o próximo conteúdo
-        refresh(); // Atualiza a tela com o conteúdo limpo
+        erase(); // O laço principal redesenha a tela
 
         free_editor_buffer(buffer); // Libera a memória alocada para o buffer
         free(final_path); // Libera a memória alocada para o caminho do arquivo
@@ -245,8 +240,7 @@ int process_command(const char *cmd, char *status_msg, size_t msg_size, WINDOW *
         // Define nome do arquivo somente na hora de salvar
         buffer->filename = NULL;
         enter_editor_mode(buffer, win);
-        clear();
-        refresh();
+        erase();
         free_editor_buffer(buffer);
         snprintf(status_msg, msg_size, "File closed.");
         return 0;

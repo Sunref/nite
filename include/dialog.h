@@ -23,6 +23,8 @@ void destroy_dialog(Dialog *dialog);
 void dialog_relayout(Dialog *dialog);
 /* Trata KEY_RESIZE: sincroniza stdscr, apaga rastro anterior, wresize/mvwin no lugar. */
 void dialog_handle_resize(Dialog *dialog);
+/* Mostra mensagem (line2 pode ser NULL) e aguarda uma tecla; sobrevive a redimensionamento. */
+void dialog_message(Dialog *dialog, const char *line1, const char *line2);
 /* Aguarda qualquer tecla (ignora KEY_RESIZE após reajuste). Sem efeito se o diálogo for inválido. */
 void dialog_wait_key(Dialog *dialog);
 
